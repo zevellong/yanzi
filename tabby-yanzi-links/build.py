@@ -12,6 +12,7 @@ for local in (False, True):
     suffix = "-local" if local else ""
     path = dist / f"{meta['name']}-{meta['version']}{suffix}.zip"
     with ZipFile(path, "w", ZIP_DEFLATED) as bundle:
+        bundle.write(folder.parent / "LICENSE", folder.name + "/LICENSE")
         for name in ("index.js", "links.js", "selection.js", "README.md"):
             bundle.write(folder / name, folder.name + "/" + name)
         bundle.writestr(

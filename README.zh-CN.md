@@ -157,4 +157,4 @@ Side 会在空闲时刷新当前文本文件。选取文字或输入搜索词时
 
 ---
 
-[使用设置](docs/settings-reference.md) · 文档编排参考 [Mux0](https://github.com/10xChengTu/Mux0)
+[MIT 许可证](LICENSE) · [使用设置](docs/settings-reference.md) · 文档编排参考 [Mux0](https://github.com/10xChengTu/Mux0)

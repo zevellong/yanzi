@@ -7,6 +7,8 @@ name = "yanzi"
 version = "0.1.0"
 description = "Vim-style reading and file previews for Codex, Claude Code and agy in the terminal"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["rich>=13.7", "markdown-it-py>=3", "Pillow>=10"]
 classifiers = ["Operating System :: POSIX :: Linux", "Environment :: Console"]
@@ -23,4 +25,4 @@ exclude = ["src/check*", "src/continuity.py"]
 sources = { "src" = "yanzi_cli/src", "preview" = "yanzi_cli/preview" }
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "preview", "tests", "README*.md", "pyproject.toml"]
+include = ["src", "preview", "tests", "README*.md", "LICENSE", "pyproject.toml"]

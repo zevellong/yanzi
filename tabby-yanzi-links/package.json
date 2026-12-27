@@ -2,6 +2,7 @@
   "name": "tabby-yanzi-links",
   "version": "1.3.0",
   "author": "yanzi",
+  "license": "MIT",
   "description": "Local yanzi Output selection and HTTP(S) links in Tabby SSH sessions.",
   "keywords": ["tabby-plugin"],
   "localSelection": false,

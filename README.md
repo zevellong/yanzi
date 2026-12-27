@@ -159,4 +159,4 @@ All three share the picker, terminal reading, link hints and Side previews. Turn
 
 ---
 
-[Settings](docs/settings-reference.en.md) · Documentation layout inspired by [Mux0](https://github.com/10xChengTu/Mux0)
+[MIT License](LICENSE) · [Settings](docs/settings-reference.en.md) · Documentation layout inspired by [Mux0](https://github.com/10xChengTu/Mux0)
