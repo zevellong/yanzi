@@ -1,0 +1,14 @@
+.claude/
+.codex/
+.env
+.env.*
+.venv/
+.ruff_cache/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/*
+!dist/tabby-yanzi-links-*.zip
+tmux-*.log

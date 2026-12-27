@@ -1,0 +1,38 @@
+#!/usr/bin/python3 -I
+"""Generate a first-page PNG for the KDE thumbnail preview using the Yanzi renderer."""
+from pathlib import Path
+import os
+import sys
+import tempfile
+import subprocess
+import shutil
+
+def main():
+    if len(sys.argv) != 4:
+        return 1
+    src = Path(sys.argv[1])
+    dest = Path(sys.argv[2])
+    if not src.is_file() or src.suffix.lower() not in {".htm", ".html", ".xhtml"}:
+        return 1
+    if not dest.is_absolute() or dest.is_symlink() or src.resolve() == dest.resolve():
+        return 1
+    with tempfile.TemporaryDirectory(prefix="yanzi-thumb-") as tmp:
+        env = dict(os.environ, YANZI_CACHE=tmp, QT_QPA_PLATFORM="offscreen",
+                   QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --disable-background-networking")
+        env.pop("QTWEBENGINE_DISABLE_SANDBOX", None)
+        render = Path(__file__).resolve().with_name("layout.py")
+        result = subprocess.run([sys.executable, "-I", str(render), str(src), "0"],
+            timeout=13, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        if result.returncode:
+            return 1
+        picture = next(Path(tmp).glob("*-0.png"), None)
+        if picture is None:
+            return 1
+        shutil.copyfile(picture, dest)
+    return 0
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        sys.exit(1)

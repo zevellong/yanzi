@@ -1,0 +1,298 @@
+#!/usr/bin/python3 -I
+"""Run a private, attached tmux and wait for it. No terminal or keystroke proxy."""
+
+import json
+import os
+import runpy
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+lab = Path(__file__).resolve().parent
+args = sys.argv[1:]
+if args == ["--version"]:
+    manifest = lab.parent / "pyproject.toml"
+    if manifest.is_file():
+        version = tomllib.loads(manifest.read_text())["project"]["version"]
+    else:
+        from importlib.metadata import version as package_version
+        version = package_version("yanzi")
+    print(f"yanzi {version}")
+    sys.exit(0)
+if args in (["--help"], ["-h"]):
+    print("""Yanzi · 燕子   |   AI Agent CLI 预览增强工具
+  用 Vim 移动键和 Vimium 链接提示，在终端阅读回答、预览文件。
+  Enhanced previews for AI agent CLIs with Vim motions and Vimium link hints.
+
+  yanzi [agents]           ←→ Codex / Claude Code / agy   ↑↓ 会话 / sessions
+  yanzi --codex            Codex · 原生选择 / native resume --all
+  yanzi new                使用默认 Agent 新建 / start here with default agent
+  yanzi --codex new [args] Codex · 新建 / new session
+  yanzi resume ID          恢复 Codex 会话 / resume Codex
+  yanzi --codex agents     Codex Command Center
+  yanzi --web [args]       浏览器工作区 / local browser (ttyd)
+  yanzi --web --help       浏览器端口与 SSH / port and SSH
+  yanzi --no-daemon        Codex · 关闭即中断 / local only
+  yanzi --claude [args]    Claude Code · 原生 / native
+  yanzi --agy              agy · Agent View
+  yanzi --agy new [args]   agy · 新建 / new session
+  yanzi --agy --continue   agy · 继续 / continue
+  yanzi settings           设置中心 / preferences
+  yanzi keys               键位 / key bindings
+
+  F6   INSERT ↔ PREVIEW    Tab   Output ↔ Side    1–5 定位   6 更多
+  f 链接 / Links   F 全屏 / Fullscreen   t 目录 / Files   ? 帮助 / Actions
+  Codex Output   [ ] 问答 / Answers   { } 上下节 / Sections   # 章节目录 / Headings   a 问答 / History
+  o 打开 / Open (Output: Typora)   O 选择应用 / Open with
+  q 收起 Side / Hide Side   Q 退出工作区 / Quit workspace (Preview)""")
+    sys.exit(0)
+if args[:1] == ["--web"]:
+    serve = runpy.run_path(str(lab / "serve.py"))["serve"]
+    sys.exit(serve(args[1:]))
+prefs = runpy.run_path(str(lab / "settings.py"))
+if args in (["settings"], ["keys"]):
+    prefs["edit"](direct=args == ["keys"])
+    sys.exit(0)
+opts = prefs["load"]()
+sessions = runpy.run_path(str(lab / "sessions.py"))
+host = "codex"
+cwd = ""
+interactive = os.isatty(0) and os.isatty(1)
+if args in ([], ["agents"]) and interactive:
+    if os.environ.get("TMUX"):
+        sys.exit("Start in a plain terminal. Nested tmux is disabled.")
+    chosen = sessions["choose"](opts, prefs)
+    if not chosen:
+        sys.exit(0)
+    host, args, cwd = chosen
+elif args == ["new"]:
+    host = sessions["preferred"](opts)
+    args = sessions["arguments"](host, None)
+elif args and args[0] in ("--codex", "--claude", "--agy"):
+    host = args.pop(0)[2:]
+if host != "codex":
+    program = shutil.which(host)
+    direct = {"-p", "--print", "-h", "--help", "-v", "--version"}
+    utilities = {"update", "mcp", "plugin", "plugins", "install", "help"}
+    if host == "claude":
+        utilities.update({"auth", "doctor", "agents", "logs", "stop", "respawn"})
+    else:
+        direct.update({"--prompt", "--hub"})
+        utilities.update(
+            {
+                "acp",
+                "agent",
+                "agents",
+                "changelog",
+                "conversations",
+                "login",
+                "logout",
+                "mic-serve",
+                "models",
+                "remote-control",
+                "server",
+                "usage",
+            }
+        )
+        if not args:
+            args = ["agentview"]
+        elif args[0] == "new":
+            args = args[1:]
+    if not program or not os.access(program, os.X_OK):
+        sys.exit("Missing " + (program or host))
+    # Print mode and utility commands must preserve the caller's stdin and stdout.
+    if (
+        not (os.isatty(0) and os.isatty(1))
+        or any(x.partition("=")[0] in direct for x in args)
+        or (args and args[0] in utilities)
+    ):
+        os.execv(program, [program, *args])
+    # Multiple arguments force tmux to use exec directly, including for bare agy.
+    command = ["/usr/bin/env", os.path.abspath(program), *args]
+if os.environ.get("TMUX"):
+    sys.exit("Start in a plain terminal. Nested tmux is disabled.")
+if not interactive:
+    sys.exit("Interactive terminal required.")
+if cwd:
+    try:
+        os.chdir(cwd)
+        os.environ["PWD"] = os.getcwd()
+    except OSError as exc:
+        sys.exit(f"yanzi: {exc}")
+if not shutil.which("tmux"):
+    sys.exit("tmux with mouse_hyperlink support is required.")
+if host == "codex":
+    codex = shutil.which("codex")
+    if not codex:
+        sys.exit("Missing codex on PATH")
+    codex = os.path.abspath(codex)
+    launch_args = [
+        a
+        for a in args
+        if a
+        not in ("--no-daemon", "--yolo", "--dangerously-bypass-approvals-and-sandbox")
+    ]
+    picker = launch_args in ([], ["resume"], ["resume", "--all"])
+    if not launch_args:
+        args += ["resume", "--all"]
+    elif args[0] == "new":
+        args = args[1:]
+    if (
+        not opts["background"]
+        and "--no-daemon" not in args
+        and not any(a == "--remote" or a.startswith("--remote=") for a in args)
+    ):
+        args.insert(0, "--no-daemon")
+    if "--no-daemon" not in args and not any(
+        a == "--remote" or a.startswith("--remote=") for a in args
+    ):
+        # A standalone resume picker may silently fall back to embedded mode.
+        # Start only when necessary, never stop or update a shared service.
+        try:
+            subprocess.run(
+                [codex, "app-server", "daemon", "start"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                timeout=25,
+                check=True,
+            )
+            args[0:0] = ["--remote", "unix://"]
+        except (subprocess.SubprocessError, OSError):
+            sys.exit("无法启动共享后台 · 可使用 yanzi --no-daemon 只在此终端运行")
+    # tmux derives pane_current_command from argv[0], splitting at spaces.
+    command = ["codex"]
+    # A private pane title identifies the live thread, including after /resume.
+    # Never look up an explicit remote server's IDs in the local history.
+    local_answer = all(
+        (arg != "--remote" or args[i + 1 : i + 2] == ["unix://"])
+        and (not arg.startswith("--remote=") or arg == "--remote=unix://")
+        for i, arg in enumerate(args)
+    )
+    if local_answer:
+        command += ["-c", 'tui.terminal_title=["thread-id"]']
+    # Session-local dispatch keys. Keep the user's bindings, never edit config.toml.
+    config_home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        custom = (
+            tomllib.loads((config_home / "config.toml").read_text())
+            .get("tui", {})
+            .get("keymap", {})
+            .get("global", {})
+        )
+    except (OSError, ValueError):
+        custom = {}
+    native_sidebar = local_answer and not any(
+        k in custom
+        for k in (
+            "leader",
+            "focus_main_composer",
+            "focus_sidebar_content",
+            "hide_all_sidebars",
+        )
+    )
+    for action, extra, default in (
+        ("select_transcript", "f12", ["ctrl-space"]),
+        ("open_agents", "f11", []),
+    ):
+        keys = custom.get(action, default)
+        if not isinstance(keys, list):
+            keys = [keys]
+        value = json.dumps(list(dict.fromkeys([*keys, extra])))
+        command.extend(["-c", f"tui.keymap.global.{action}={value}"])
+    command.extend(prefs["speed_args"](opts))
+    command.extend(args)
+
+# A HUP must not skip the cleanup of our socket. No session name or PID matching.
+child = None
+
+
+def stop(*_):
+    if child is not None and child.poll() is None:
+        child.terminate()
+
+
+with tempfile.TemporaryDirectory(prefix="yanzi-") as state:
+    sock = state + "/mux"
+    if len(os.fsencode(sock)) > 100:
+        sys.exit("TMPDIR too long for a tmux socket.")
+    # tmux dispatches rapid clicks as separate events, even across different links.
+    cfg = state + "/tmux.conf"
+    source = (lab / "tmux.conf").read_text()
+    if os.getenv("YANZI_BROWSER") == "1":
+        source = 'set -as terminal-features ",xterm*:sixel,RGB"\n' + source
+    client_links = runpy.run_path(str(lab / "web.py"))["client_web"]()
+    if client_links:
+        # The SSH terminal owns web clicks. Keep file links available to Side.
+        source = 'set -as terminal-features ",*:hyperlinks"\n' + source
+        source = "set -g @client_web 1\n" + source
+    server = source.partition("# BEGIN click")[0]
+    keys = prefs["load_keys"]()
+    prefs["snapshot"](sock, opts, keys)
+    with open(cfg, "w") as config:
+        config.write(server)
+        config.write(
+            prefs["bindings"](
+                opts,
+                host,
+                host == "codex" and local_answer,
+                host == "codex" and native_sidebar,
+                keys,
+            )
+        )
+        if host == "codex" and local_answer:
+            config.write("set -g set-titles off\n")
+        if host == "codex" and native_sidebar:
+            config.write((lab / "sidebar.conf").read_text())
+        if host == "codex" and local_answer and client_links:
+            config.write("set -g status-interval 2\n")
+        if host == "codex" and picker:
+            config.write(prefs["localize"]((lab / "picker.conf").read_text(), opts))
+        config.write("set -g @host " + host + "\n")
+        config.write("set -g status " + ("on" if opts["hints"] else "off") + "\n")
+    env = dict(os.environ, YANZI=str(lab), YANZI_SOCKET=sock, YANZI_HOST=host)
+    env["YANZI_PYTHON"] = sys.executable
+    if host == "codex":
+        env["YANZI_CODEX"] = codex
+    env["YANZI_CLIENT_WEB"] = str(int(client_links))
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, stop)
+    try:
+        child = subprocess.Popen(
+            [
+                "tmux",
+                "-S",
+                sock,
+                "-f",
+                cfg,
+                "new-session",
+                "-s",
+                "codex",
+                "--",
+                *command,
+            ],
+            env=env,
+        )
+        try:
+            prefs["atomic"](sessions["state_file"](), host + "\n")
+        except OSError:
+            pass  # A read-only state directory must not prevent launching a CLI.
+        if host == "codex" and local_answer and client_links:
+            wait = runpy.run_path(str(lab / "turn_status.py"))["wait_for_client"]
+            code = wait(child, sock, config_home.resolve())
+        else:
+            code = child.wait()
+    finally:
+        if Path(sock).is_socket():
+            subprocess.run(
+                ["tmux", "-S", sock, "kill-server"],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+sys.exit(code)
