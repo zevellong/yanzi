@@ -472,42 +472,37 @@ def click(row, col, probe=False, count=1, defer=False, input_only=False, deliver
             transcript_click(lines[row], row, col, count)
 
 
-def help_rows():
-    keys = km.current()
-    lang = 2 if os.getenv("YANZI_LANG") == "en" else 1
+def help_rows(tabs=None):
     from yanzi_cli.workspace.settings import load as load_settings
+    from yanzi_cli.workspace.shortcuts import Entry, unavailable_in_side
+
+    keys = km.current()
     counts = load_settings().get("count_prefix")
     host, agents, sidebar, left = fmt(
         "#{@host}|#{@agents}|#{@sidebar}|#{pane_active}"
     ).split("|")
     from yanzi_cli.agents import AGENTS
     capabilities = AGENTS[host].capabilities
-    names = [
-        "settings.open",
-        "hints.toggle",
-        "host.subagents",
-        "host.chat",
-        "host.agents",
-        "host.main",
-    ]
-    names.extend(a for a in km.ACTIONS if a not in names and a != "help.actions")
+    blocked = unavailable_in_side(tabs) if tabs is not None else set()
     result = []
-    for action in names:
-        labels = []
+    for action in km.ACTIONS:
+        bindings = {}
         for scope, entries in keys.items():
             if scope == "leader":
                 continue
             prefix = keys["leader"]["key"] if scope == "leader.bindings" else ""
             if scope == "leader.bindings" and not prefix:
                 continue
-            labels.extend(
-                prefix + k for k, a in entries.items()
-                if a == action and not (counts and scope == "preview" and k in "123456789")
-            )
-        if action.startswith("mode.") and not labels:
+            for k, a in entries.items():
+                if a != action or (counts and scope == "preview" and k in "123456789"):
+                    continue
+                context = "" if scope in ("global", "leader.bindings", "preview") else scope
+                bindings.setdefault(context, []).append(prefix + k)
+        if not bindings and action.startswith("mode."):
             continue
         disabled = (
-            (action.startswith("history.") or action in (
+            action in blocked
+            or (action.startswith("history.") or action in (
                 "align.previous", "align.next", "align.section_next", "align.section_prev"
             )) and ("history" not in capabilities or left != "1" or agents != "1")
             or left == "1" and host != "codex" and (
@@ -523,18 +518,13 @@ def help_rows():
             or left == "1"
             and action
             in ("copy.path", "view.text", "tab.close", "page.next", "page.previous", "jump.back", "jump.forward",
-                "mark.set", "mark.jump", "file.reload")
-            or action.startswith("browser.")
-            and action != "browser.toggle"
+                "mark.set", "mark.jump", "file.reload", "view.zoom_in", "view.zoom_out", "view.trim")
+            or action.startswith("browser.") and action != "browser.toggle"
+            and not (tabs and tabs.browser.active)
         )
-        note = " [unavailable]" if disabled else ""
-        result.append(
-            [
-                "" if disabled else action,
-                f"{', '.join(labels):14} {km.ACTIONS[action][lang]}   {action}{note}",
-            ]
-        )
-    return result
+        for scope, labels in (bindings or {"": []}).items():
+            result.append(Entry(action, "  ".join(labels), not disabled, scope))
+    return {"side": left != "1", "entries": result}
 
 
 def search_locations(rows, query):
@@ -575,10 +565,34 @@ def menu(kind, path):
     tty.setraw(0)
     rows = json.loads(path.read_text())
     path.write_text("")
+    if kind == "help.actions":
+        from yanzi_cli.workspace import settings, shortcuts
+
+        popup = shortcuts.Help(
+            rows["entries"], rows["side"], os.getenv("YANZI_LANG"),
+            settings.themes.theme(settings.load()),
+        )
+        print("\033[?1000h\033[?1006h\033[?25l", end="")
+        stream = km.events()
+        mode_keys = km.current()["global"]
+        while True:
+            print(popup.render(*os.get_terminal_size()), end="", flush=True)
+            raw = next(stream, b"")
+            if not raw:
+                return
+            if mode_keys.get(km.key_name(raw)) in ("mode.insert", "mode.toggle"):
+                focus("mode.insert")
+                return
+            action = popup.handle(raw)
+            if action is not None:
+                if action and action != "help.actions":
+                    path.write_text(action)
+                return
+
     tabs = kind == "tab.more"
     find = kind == "search.open"
     locations = kind == "tab.search"
-    title = "6 · Tabs" if tabs else "Find" if find else "yanzi · Shortcuts / 帮助与操作"
+    title = "6 · Tabs" if tabs else "Find"
     en = os.getenv("YANZI_LANG") == "en"
     if locations:
         title = "T · Tabs & recent" if en else "T · 标签与最近访问"
@@ -673,8 +687,6 @@ def menu(kind, path):
             return
         elif key in ("j", "k"):
             pos = max(0, pos + (1 if key == "j" else -1))
-        elif not tabs and key == "?":
-            return
 
 
 def panel(kind, tabs=None):
@@ -706,12 +718,15 @@ def panel(kind, tabs=None):
     elif kind == "tab.more":
         rows = [[n, str(v.src)] for n, v in enumerate(tabs.items)]
     else:
-        rows = help_rows() if kind == "help.actions" else []
+        rows = help_rows(tabs) if kind == "help.actions" else []
     settings = kind == "settings.open"
-    w, h = (
-        min(width, 112 if settings else 82),
-        min(height, 32 if settings else 10 if kind == "tab.more" else 22),
-    )
+    w = min(width, 112 if settings else 82)
+    if kind == "help.actions":
+        from yanzi_cli.workspace.shortcuts import DUAL_WIDTH
+        # Two border cells and one unused terminal column.
+        h = min(height, 20 if w - 3 >= DUAL_WIDTH else 26)
+    else:
+        h = min(height, 32 if settings else 10 if kind == "tab.more" else 22)
     try:
         with tempfile.TemporaryDirectory(
             dir=window_state()
@@ -760,6 +775,11 @@ def panel(kind, tabs=None):
     elif kind == "search.open":
         tm("send-keys", "-t", MAIN, "-X", "search-forward", "--", result)
     elif result in km.ACTIONS:
+        if tabs is not None:
+            # Use the same local handler as typing the shortcut in Side.
+            # In particular, / must search this document, not tmux scrollback.
+            tabs.dispatch(result)
+            return
         if fmt("#{pane_active}") == "1" and result not in (
             "settings.open",
             "hints.toggle",

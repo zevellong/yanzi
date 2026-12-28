@@ -154,7 +154,7 @@ def test_popup():
             t.buf = b""
             key(b"?")
             t.wait(
-                lambda _: b"host.subagents" in t.buf and b"settings.open" in t.buf, 3
+                lambda _: b"yanzi" in t.buf and ("1 常用".encode() in t.buf or b"1 Quick" in t.buf), 3
             )
             key(b"/" + name + b"\r")
 
@@ -163,7 +163,9 @@ def test_popup():
             if prefix:
                 key(prefix + b"c")
             else:
-                action(b"settings.open")
+                key(b"?")
+                t.wait(lambda _: "1 常用".encode() in t.buf or b"1 Quick" in t.buf, 3)
+                key(b"\r")
             t.wait(lambda _: b"yanzi Settings" in t.buf, 3)
 
         def wheel():
@@ -218,10 +220,11 @@ def test_popup():
                 with patch.dict(
                     os.environ, dict(env, YANZI_SOCKET=str(t.sock)), clear=True
                 ):
-                    rows = dict(runpy.run_path(str(LAB / "control.py"))["help_rows"]())
-                assert rows["view.fullscreen"].startswith("f ")
-                assert rows["link.hints"].startswith("F ")
-                assert rows["settings.open"].startswith(";c ")
+                    help_data = runpy.run_path(str(LAB / "control.py"))["help_rows"]()
+                    rows = {e.action: e.keys for e in help_data["entries"] if not e.scope}
+                assert rows["view.fullscreen"] == "f"
+                assert rows["link.hints"] == "F"
+                assert rows["settings.open"] == ";c"
                 assert effective(t)["prefs"]["codex_speed"] == 8
                 assert legacy.read_text() == '{"leader":";"}'
                 assert effective(untouched) == snapshot

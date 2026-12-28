@@ -102,13 +102,14 @@ A footer badge like `[2/4 · ⚠1]` means you are in window 2 of 4 and one other
 
 **Check the footer before pressing a key.** Amber text on a dark background marks `INSERT`. In `PREVIEW`, the focused Output or Side uses the theme highlight. In a split, the active border changes from amber to cyan even when hints are hidden.
 
-**Type as usual in your agent CLI.** In Codex, `/status` runs a command and `f` types a letter. `F6` switches between Insert and Preview. These are the defaults in Preview. Press `?` to find an action.
+**Type as usual in your agent CLI.** In Codex, `/status` runs a command and `f` types a letter. `F6` switches between Insert and Preview. Press `?` for common actions, then `Enter` for Settings. Use `Tab` to see all shortcuts by group or `/` to search. The table below shows the defaults in Preview.
 
 | Task | Keys |
 | --- | --- |
 | Move between Output and Side | `Tab` switches panes, `1` focuses Output, `2`–`5` select the first four tabs, `6` shows more |
 | Read long output | `j` / `k` move down / up, `d` / `u` move half a screen, `gg` / `G` jump to the start / end |
-| Navigate answers | `[` / `]` jump between answers, `{` / `}` between sections, `#` lists headings |
+| Jump to an answer | In Codex Output, `[` jumps to the previous answer. If the current answer starts above the screen, `[` returns to its start first. `]` jumps to the next answer. Jumps keep a nearby question in view (up to 3 lines) or leave 2 lines above the answer for longer prompts and tool progress. Use `z[` / `z]` to center it |
+| Navigate sections | `{` / `}` jump between sections, `#` lists headings |
 | Find text | `/` searches, `n` / `N` go to the next / previous match, `*` finds the word under the cursor |
 | Follow a visible link | Press `f` and type a label to open a link, `yf` to copy its target or `gF` then `Enter` to open several local files |
 | Search tabs and recent paths (Vomnibar) | Press `T` and type a query, use `↑` / `↓` to select, `Enter` to open or `Esc` to cancel |

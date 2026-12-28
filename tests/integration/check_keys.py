@@ -559,7 +559,11 @@ half_page_down = ["ctrl-d", "d"]
             def help_and_back(shortcut, pane):
                 t.buf = b""
                 key(shortcut)
-                t.wait(lambda _: b"host.subagents" in t.buf, 3)
+                t.wait(lambda _: "1 常用".encode() in t.buf, 3)
+                key("\t")
+                t.wait(lambda _: "移动与翻页".encode() in t.buf, 3)
+                key("G")
+                t.wait(lambda _: "窗口与会话".encode() in t.buf, 3)
                 key("\x1b")
                 time.sleep(0.55)
                 selected(pane)
@@ -606,6 +610,20 @@ half_page_down = ["ctrl-d", "d"]
             t.wait(lambda _: "PREVIEW" in bar())
             check_split()
             help_and_back("?", 1)
+            # A Markdown tab offers Copy path in the first row on the right.
+            t.buf = b""
+            key("?")
+            t.wait(lambda _: "h/l 换栏".encode() in t.buf, 3)
+            key("l\r")
+            check_buffer(str(root / "report.md"))
+            selected(1)
+            t.buf = b""
+            key("?")
+            t.wait(lambda _: "1 常用".encode() in t.buf, 3)
+            key("/search.open\r")
+            t.wait(lambda _: "Enter 查找" in bar(), 3)
+            key("\x1b")
+            selected(1)
             key("F")
             t.wait(lambda _: fmt("#{window_zoomed_flag}") == "1")
             help_and_back("?", 1)
@@ -614,7 +632,10 @@ half_page_down = ["ctrl-d", "d"]
             key("\t")
             selected(0)
             help_and_back("?", 0)
-            key("\t")
+            t.buf = b""
+            key("?")
+            t.wait(lambda _: "h/l 换栏".encode() in t.buf, 3)
+            key("\x1b[C\r")  # Switch pane in the Output right column.
             selected(1)
             print("PASS help in split and fullscreen")
             for tag, result in [("点这里", "SECOND_OK"), ("end.txt", "WRAPPED_OK")]:

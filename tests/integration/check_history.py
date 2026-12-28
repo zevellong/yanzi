@@ -131,6 +131,8 @@ def live(counts=False):
                         if p.get("role") == "user" or p.get("type") == "user_message"
                         else reply
                     )
+                    if counts and i == 0 and val == "Question 0":
+                        val += "".join(f"\nLog {line_no}" for line_no in range(12))
                     if "content" in p:
                         p["content"][0]["text"] = val
                     else:
@@ -186,6 +188,40 @@ def live(counts=False):
                 send(b"\r")
                 send(b"J")
                 t.wait(lambda _: "Middle 1" in cursor(), 4)
+                # J highlights the row just before the history popup closes.
+                t.wait(lambda _: b"yanzi PREVIEW" in t.buf)
+
+                def jump(key, n, center=False):
+                    send(key)
+                    def at_target(screen):
+                        lines = screen.splitlines()
+                        title = f"Title {n}"
+                        if title not in cursor():
+                            return False
+                        if center:
+                            return any(title in line for line in lines[13:17])
+                        if n == 0:
+                            # A long pasted log must not push the answer down.
+                            return title in lines[2]
+                        return lines[0] == f"› Question {n}" and title in lines[3]
+                    t.wait(at_target, 4)
+
+                # The same long answer starts offscreen on every pass.
+                # Check actual viewport placement as well as cursor text.
+                for seq in (b"[", b"[[", b"2["):
+                    send(b"42j")
+                    t.wait(lambda s: "Title 1" not in s and "Answer 1 row" in cursor())
+                    if seq == b"[":
+                        jump(seq, 1)
+                        jump(b"[", 0)
+                    else:
+                        jump(seq, 0)
+                    jump(b"]", 1)
+                jump(b"z[", 0, center=True)
+                jump(b"z]", 1, center=True)
+                print("PASS clipped answer, short and long prompts, [[, 2[, ] and centered z[ / z]")
+                send(b"}")
+                t.wait(lambda _: "Middle 1" in cursor())
                 send(b"12j")
                 t.wait(lambda _: "Answer 1 row" in cursor(), 3)
                 expected = cursor()

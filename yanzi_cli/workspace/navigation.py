@@ -146,18 +146,37 @@ def pages(title, frame, direction, *, limit, overlap=5):
         frame = nxt
 
 
-def navigate(direction, *, sections):
+def answer_origin(lines, row, direction):
+    """Return the reading anchor and whether to take the nearest answer marker."""
+    # A wheel scroll may hide the cursor. Read from the first visible text
+    # below the pinned question, rather than the last turn on the screen.
+    first = int(lines[0].startswith("› "))
+    if row is None:
+        row = next((i for i in range(first, len(lines)) if lines[i].strip()), first)
+    if lines[row].startswith("› "):
+        return row, True
+    # When the start has scrolled away, the first bullet found backwards
+    # is the final response of this turn. Otherwise cross its real prompt
+    # before accepting a bullet, skipping any earlier progress messages.
+    clipped = direction < 0 and not any(
+        line.startswith(("› ", "• ")) for line in lines[first : row + 1]
+    )
+    return row, clipped
+
+
+def navigate(direction, *, sections, center=False):
     title = fmt("#{pane_title}")
     first = view()
-    # The first row may be Codex's pinned prompt. Use it as context but
-    # don't count the repeated copy as another turn on every page.
-    past_prompt = first.row is None
+    if len(first.lines) < 5:
+        return False
+    origin = first.row
+    if not sections:
+        origin, past_prompt = answer_origin(first.lines, origin, direction)
     previous = None
     for frame in pages(title, first, direction, limit=1.4):
-        lines, row, stops = frame
-        if frame is first and row is not None:
-            start = row + direction
-            past_prompt = lines[row].startswith("› ")
+        lines, _, stops = frame
+        if frame is first and origin is not None:
+            start = origin + direction
         else:
             start = len(lines) - 1 if direction < 0 else 0
         if previous:
@@ -170,23 +189,26 @@ def navigate(direction, *, sections):
                     break
         previous = lines
         indices = range(start, -1 if direction < 0 else len(lines), direction)
-        if sections:
-            for i in indices:
-                if i in stops and not (i == 0 and lines[i].startswith("› ")):
+        for i in indices:
+            if sections:
+                if i not in stops or (i == 0 and lines[i].startswith("› ")):
+                    continue
+                if not center:
                     return land(title, frame, i)
-        else:
-            for i in indices:
-                if lines[i].startswith("› ") and i:
+            else:
+                if i and lines[i].startswith("› "):
                     past_prompt = True
-                if past_prompt and lines[i].startswith("• "):
-                    if direction > 0:
-                        # Skip visible progress bullets before the final response.
-                        for j in range(i + 1, len(lines)):
-                            if lines[j].startswith("› "):
-                                break
-                            if lines[j].startswith("• "):
-                                i = j
-                    return land(title, frame, i)
+                if not past_prompt or not lines[i].startswith("• "):
+                    continue
+                # In reverse the nearest bullet is already the last one.
+                # Forward, skip visible progress until the next question.
+                if direction > 0:
+                    for j in range(i + 1, len(lines)):
+                        if lines[j].startswith("› "):
+                            break
+                        if lines[j].startswith("• "):
+                            i = j
+            return align(title, "center" if center else "answer", frame, i)
     tm(
         "display-message",
         "-d",
@@ -247,38 +269,69 @@ def locate(title, turns, n, detail, fragment=None):
     return False
 
 
-def align(title, where):
-    """Scroll by moving to the far edge and returning to the original row."""
-    frame = view()
-    if frame.row is None or len(frame.lines) < 4:
-        return
+def answer_context(lines, row, height):
+    """Keep a nearby question intact without scrolling back through tool output."""
+    for gap in range(1, min(row, 3) + 1):
+        line = lines[row - gap]
+        if line.startswith("• "):
+            break
+        if line.startswith("› "):
+            # Row zero may hold the pinned question. A later prompt belongs
+            # to the target turn and takes precedence over that old pin.
+            if gap == 3 and (row == gap or height < 20):
+                # When only padding separates the two, let Codex pin the
+                # question instead of displaying two blank lines.
+                return 2 if any(s.strip() for s in lines[row - 2 : row]) else 1
+            return gap
+    return 2
+
+
+def align(title, where, frame, row):
+    """Scroll to an edge and return to the requested line in the new view."""
+    if row is None or len(frame.lines) < 4:
+        return False
+    if frame.row is None:
+        if not land(title, frame, row):
+            return False
+        time.sleep(0.055)
+        frame = view()
+        if frame.row is None:
+            return False
+        row = frame.row
     first = int(frame.lines[0].startswith("› "))
     last = len(frame.lines) - 1
-    target = {"top": first, "bottom": last}.get(where, (first + last) // 2)
-    if frame.row == target:
-        return
-    distance = last - target if frame.row > target else first - target
-    if not move(title, distance):
-        return
+    if where == "answer":
+        # Codex leaves a non-scrollable spacer above the composer rule.
+        if not frame.lines[last].strip():
+            last -= 1
+        target = answer_context(frame.lines, row, last + 1)
+    else:
+        target = {"top": first, "bottom": last}.get(where, (first + last) // 2)
+    if row == target:
+        return land(title, frame, row)
+    # Combine the jump and the scroll in one move so the cursor doesn't
+    # flash on the answer at the bottom of the old viewport.
+    distance = last - target if row > target else first - target
+    if not move(title, row - frame.row + distance):
+        return False
     time.sleep(0.065)
     after = view()
     if after.row is None:
-        return
+        return False
     # The first or last screen can clamp movement. Match nearby context
     # before returning, rather than applying a blind inverse at an edge.
     offsets = range(-3, 4)
     def score(i):
         return sum(
-            frame.lines[frame.row + j] == after.lines[i + j]
+            frame.lines[row + j] == after.lines[i + j]
             for j in offsets
-            if 0 <= frame.row + j < len(frame.lines) and 0 <= i + j < len(after.lines)
+            if 0 <= row + j < len(frame.lines) and 0 <= i + j < len(after.lines)
         )
-    hits = [i for i, line in enumerate(after.lines) if line == frame.lines[frame.row]]
+    hits = [i for i, line in enumerate(after.lines) if line == frame.lines[row]]
     if hits:
         dest = max(hits, key=lambda i: (score(i), -abs(i - target)))
-        land(title, after, dest)
-    else:
-        move(title, -distance)
+        return land(title, after, dest)
+    return move(title, -distance)
 
 
 def ranges(raw):
@@ -424,8 +477,8 @@ def command(action):
             tm("send-keys", "-t", MAIN, "Escape")
     elif action.startswith("align."):
         where = action.split(".")[1]
-        if where not in ("top", "center", "bottom"):
-            if not navigate(1 if where.endswith("next") else -1, sections="section" in where):
-                return
-            time.sleep(.065)
-        align(title, where)
+        if where in ("top", "center", "bottom"):
+            frame = view()
+            align(title, where, frame, frame.row)
+        else:
+            navigate(1 if where.endswith("next") else -1, sections="section" in where, center=True)

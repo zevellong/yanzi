@@ -4,7 +4,13 @@
 
 [Home](../README.md) · [Common changes](#common-changes) · [Configuration files](#configuration-files) · [Custom shortcuts](#custom-shortcuts) · [Workspace shortcuts](#workspace-shortcuts) · [Projects and scratch sessions](#projects-and-scratch-sessions) · [MCP](#mcp)
 
-In Preview, press `?` and choose **Settings**. From a shell, run `yanzi settings` or open the effective key list with `yanzi keys`.
+In Preview, press `?` then `Enter` to open **Settings**. **Quick** adapts to the focused pane and file type. **All keys** groups your current bindings by task. A dash (`—`) marks an action you can run from the menu without a shortcut. Dimmed actions are unavailable in the current pane.
+
+- Press `Tab` or `1` / `2` to switch between **Quick** and **All keys**. Use `h` / `l` or the left and right arrows to move between columns. In a single column the arrows switch pages.
+- Select with `j` / `k`, the up and down arrows or the wheel. Press `Enter` or click to run an action. Page through long lists with `Space` / `u` or `PgDn` / `PgUp`.
+- Press `/` to search both pages by label, key or action ID. `Esc` leaves search first, then closes help.
+
+From a shell, run `yanzi settings` or open the effective key list with `yanzi keys`.
 
 ![General settings showing the language, theme, hints and scroll speed, with categories on the left](images/en-settings.png)
 
