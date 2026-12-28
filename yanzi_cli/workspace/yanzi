@@ -100,7 +100,7 @@ from yanzi_cli.workspace import hub, launch
 
 try:
     spec = launch.build(host, args, opts, os.getcwd(), caption)
-    code = hub.start(spec, opts)
+    code = hub.start(spec, opts, directory=cwd)
 except (OSError, ValueError, subprocess.SubprocessError) as exc:
     if isinstance(exc, subprocess.SubprocessError):
         sys.exit(tr("yanzi · 无法启动工作区，请运行 yanzi doctor", "yanzi · Could not start workspace. Run yanzi doctor."))

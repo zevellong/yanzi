@@ -116,6 +116,48 @@ with tempfile.TemporaryDirectory() as tmp:
             "PASS passive Side, draft and focus, scoped reads, selection, page and thread routing"
         )
 
+        # Notes use project-relative links even though there is no backing file.
+        note = {"title": "Review", "content": "Old summary"}
+        assert request("yanzi_note", note)["accepted"]
+        t.wait(lambda _: "Old summary" in right())
+        note["content"] = "[Design](chart.py#L42)\n\nUpdated summary"
+        assert request("yanzi_note", note)["accepted"]
+        t.wait(lambda _: "Updated summary" in right())
+        ctx = request("yanzi_context")
+        assert ctx["notes"] == ["Review"] and "path" not in ctx
+        assert not any("Review" in p.name for p in root.rglob("*"))
+        assert "Old summary" not in right() and focus() == "%0:"
+        os.write(t.fd, b"\033[17~")
+        t.wait(lambda _: focus().endswith(":1"))
+        if focus() == "%0:1":
+            os.write(t.fd, b"\t")
+        t.wait(lambda _: focus() == "%1:1")
+        assert request("yanzi_note", note)["reason"] == "busy"
+        t.buf = b""
+        os.write(t.fd, b"f")
+        t.wait(lambda _: b"yanzi f" in t.buf and b"48;5;220" in t.buf)
+        os.write(t.fd, b"a")
+        t.wait(lambda _: "42 # Station 42" in right())
+        os.write(t.fd, b"^")
+        t.wait(lambda _: "Updated summary" in right())
+        x = int(t.tm("display", "-pt", "%1", "#{pane_left}")) + 3
+        y = next(i for i, row in enumerate(right().splitlines(), 1) if "Design" in row)
+        os.write(t.fd, f"\033[<0;{x};{y}M\033[<0;{x};{y}m".encode())
+        t.wait(lambda _: "42 # Station 42" in right())
+        t.buf = b""
+        os.write(t.fd, b"T")
+        t.wait(lambda _: "标签与最近访问".encode() in t.buf)
+        os.write(t.fd, b"note\r")
+        t.wait(lambda _: "Updated summary" in right())
+        os.write(t.fd, b"x")
+        t.wait(lambda _: "Review" not in right())
+        assert not request("yanzi_context").get("notes")
+        os.write(t.fd, b"3")
+        t.wait(lambda _: "1/1" in right())
+        os.write(t.fd, b"i")
+        t.wait(lambda s: focus() == "%0:" and "KEEP_DRAFT_MCP" in s)
+        print("PASS temporary card update, f, ^, click, T, close, draft and focus")
+
         # Same working directory and a different host. Even a guessed fallback
         # must fail closed, and only the active pane can access its own Side.
         api = runpy.run_path(str(fixture["LAB"] / "hub.py"))
@@ -151,7 +193,27 @@ with tempfile.TemporaryDirectory() as tmp:
             assert request("yanzi_context", pane=pane)["tabs"] == [
                 str(root / "chart.py")
             ]
+
+            def send_note(index, content):
+                return request(
+                    "yanzi_note",
+                    {
+                        "title": f"Card {index}",
+                        "format": "txt",
+                        "content": content,
+                    },
+                    pane=pane,
+                )
+
+            assert send_note(0, ("文" * 21 + "\n") * 1024)["accepted"]
+            assert send_note(0, "x" * 65537)["reason"] == "invalid_arguments"
+            for number in range(1, 8):
+                assert send_note(number, "sample")["accepted"]
+            assert send_note(8, "extra")["reason"] == "note_limit"
+            assert send_note(0, "replaced")["accepted"]
+            assert len(request("yanzi_context", pane=pane)["notes"]) == 8
             api["activate"](mux, first)
+            assert "notes" not in request("yanzi_context")
             assert request("yanzi_context", pane=pane)["unavailable"]
             t.wait(lambda _: "1/1" in right())
             assert request("yanzi_context")["page"] == 1
@@ -222,6 +284,9 @@ def live_switch():
                     first = title()
                     assert call("yanzi_preview", path="one.txt")["accepted"]
                     assert call("yanzi_context")["tabs"] == [str(root / "one.txt")]
+                    assert call("yanzi_note", title="private", content="draft")[
+                        "accepted"
+                    ]
                     submit("/new")
                     t.wait(lambda _: title() != first and "-" in title())
                     pending = call("yanzi_context", include_selection=True)
@@ -232,7 +297,11 @@ def live_switch():
                     submit("PING_YANZI")
                     assert received.wait(8)
                     ctx = call("yanzi_context", include_selection=True)
-                    assert ctx.get("tabs") == [] and "selection" not in ctx, ctx
+                    assert (
+                        ctx.get("tabs") == []
+                        and "selection" not in ctx
+                        and "notes" not in ctx
+                    ), ctx
                     assert call("yanzi_preview", path="two.txt")["accepted"]
                     assert call("yanzi_context")["tabs"] == [str(root / "two.txt")]
                     allow.set()
@@ -241,6 +310,7 @@ def live_switch():
                     submit("/resume " + sid)
                     t.wait(lambda _: title() == first)
                     assert call("yanzi_context")["tabs"] == [str(root / "one.txt")]
+                    assert call("yanzi_context")["note"] == "private"
                     assert t.tm("display", "-p", "#{pane_id}").strip() == "%0"
                     print(
                         "PASS same MCP process follows /new and /resume without leaking tabs"

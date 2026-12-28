@@ -13,7 +13,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from yanzi_cli.agents import AGENTS, indexes
-from yanzi_cli.workspace import hub, launch, sessions, settings
+from yanzi_cli.workspace import hub, settings
 from yanzi_cli.workspace.i18n import translator
 
 
@@ -38,6 +38,8 @@ def draw(
     persistent,
     quitting,
 ):
+    from yanzi_cli.workspace import sessions
+
     h, width = screen.getmaxyx()
     screen.erase()
 
@@ -182,6 +184,8 @@ def draw(
 
 
 def picker(screen, root, main, quitting, notice, tr):
+    from yanzi_cli.workspace import sessions
+
     curses.set_escdelay(25)
     try:
         curses.curs_set(0)
@@ -350,8 +354,10 @@ def popup(root, main, path, quitting):
         if result[0] == "new":
             cwd = hub.tm(root, "display", "-pt", main, "#{pane_current_path}")
             try:
+                from yanzi_cli.workspace import launch, sessions
+
                 os.chdir(cwd)
-                choice = sessions.choose(opts, settings, start=os.environ["YANZI_HOST"])
+                choice = sessions.choose(opts, settings, start=os.environ["YANZI_HOST"], new=True)
                 if choice:
                     host, args, directory, title = choice
                     if (
@@ -375,59 +381,65 @@ def popup(root, main, path, quitting):
 
 def dispatch(action, main):
     root = Path(os.environ["YANZI_SOCKET"]).parent
-    rows = hub.windows(root)
-    current = next((w for w in rows if w.main == main and w.active), None)
-    if not current:
-        return
     if action in ("workspace.next", "workspace.previous"):
-        if len(rows) == 1:
-            tr = translator(os.getenv("YANZI_LANG"))
-            keys = settings.load_keys()["preview"]
-            key = next((k for k, a in keys.items() if a == "workspace.manage"), "")
-            message = tr("仅 1 个窗口", "Single window")
-            if key:
-                message += tr(
-                    f" · 按 {key} → n 新开 Agent", f" · press {key} then n to add one"
-                )
-            hub.tm(root, "display", message.replace("#", "##"))
-            return
-        step = 1 if action == "workspace.next" else -1
-        result = ["switch", rows[(rows.index(current) + step) % len(rows)].main]
-    else:
-        quitting = action == "workspace.quit"
-        if quitting and len(rows) == 1:
-            hub.close(root, main, [main])
-            return
-        with hub.image_overlay(root, main), tempfile.TemporaryDirectory(dir=root) as tmp:
-            path = Path(tmp) / "choice"
-            subprocess.run(
-                [
-                    "tmux",
-                    "-S",
-                    root / "mux",
-                    "display-popup",
-                    "-E",
-                    "-w",
-                    "90%",
-                    "-h",
-                    "14" if quitting else "80%",
-                    "-d",
-                    hub.tm(
-                        root, "display", "-pt", main, "#{pane_current_path}"
-                    ).replace("#", "##"),
-                    "--",
-                    sys.executable,
-                    "-I",
-                    Path(__file__).resolve(),
-                    main,
-                    path,
-                    str(int(quitting)),
-                ],
-                check=True,
-            )
-            if not path.is_file():
+        # No modal pause. Pick and activate from one locked snapshot.
+        with hub.lock(root, "operations"):
+            rows = [w for w in hub.windows(root) if not w.dead]
+            current = next((w for w in rows if w.main == main and w.active), None)
+            if not current:
                 return
-            result = json.loads(path.read_text())
+            if len(rows) > 1:
+                step = 1 if action == "workspace.next" else -1
+                target = rows[(rows.index(current) + step) % len(rows)]
+                hub.activate(root, target, reading=True, rows=rows)
+                return
+        tr = translator(os.getenv("YANZI_LANG"))
+        keys = settings.load_keys()["preview"]
+        key = next((k for k, a in keys.items() if a == "workspace.manage"), "")
+        message = tr("仅 1 个窗口", "Single window")
+        if key:
+            message += tr(
+                f" · 按 {key} → n 新开 Agent", f" · press {key} then n to add one"
+            )
+        hub.tm(root, "display", message.replace("#", "##"))
+        return
+    rows = hub.windows(root)
+    if not any(w.main == main and w.active for w in rows):
+        return
+    quitting = action == "workspace.quit"
+    if quitting and len(rows) == 1:
+        hub.close(root, main, [main])
+        return
+    with hub.image_overlay(root, main), tempfile.TemporaryDirectory(dir=root) as tmp:
+        path = Path(tmp) / "choice"
+        subprocess.run(
+            [
+                "tmux",
+                "-S",
+                root / "mux",
+                "display-popup",
+                "-E",
+                "-w",
+                "90%",
+                "-h",
+                "14" if quitting else "80%",
+                "-d",
+                hub.tm(
+                    root, "display", "-pt", main, "#{pane_current_path}"
+                ).replace("#", "##"),
+                "--",
+                sys.executable,
+                "-I",
+                Path(__file__).resolve(),
+                main,
+                path,
+                str(int(quitting)),
+            ],
+            check=True,
+        )
+        if not path.is_file():
+            return
+        result = json.loads(path.read_text())
     if result[0] in ("all", "close"):
         hub.close(root, main, result[2] if result[0] == "all" else None)
         return
@@ -441,7 +453,7 @@ def dispatch(action, main):
         elif result[0] == "switch" and result[1] != main:
             target = next((w for w in rows if w.main == result[1] and not w.dead), None)
             if target:
-                hub.activate(root, target, reading=True)
+                hub.activate(root, target, reading=True, rows=rows)
 
 
 if __name__ == "__main__":

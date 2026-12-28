@@ -126,6 +126,10 @@ class Viewport:
         self.level = 0
         self.x = self.y = 0.5
         self.trim = True
+        self.release()
+
+    def release(self):
+        self._source = self._identity = None
 
     @property
     def zoom(self):
@@ -157,7 +161,8 @@ class Viewport:
     def raster(self, image, size, pdf=False):
         from PIL import Image, ImageFilter, ImageOps
 
-        image = ImageOps.exif_transpose(image)
+        if image.getexif().get(274, 1) != 1:
+            image = ImageOps.exif_transpose(image)
         if "A" in image.getbands() or "transparency" in image.info:
             rgba = image.convert("RGBA")
             image = Image.new("RGB", rgba.size, "white")
@@ -200,10 +205,32 @@ class Viewport:
         from PIL import Image
 
         try:
-            with Image.open(path) as source:
-                if source.width * source.height > 48_000_000:
-                    raise ValueError("Image exceeds preview limit")
-                image = self.raster(source, size, pdf)
+            if not self.level:
+                self.release()
+            stat = path.stat()
+            identity = (
+                path,
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            )
+            if identity != self._identity:
+                self.release()
+                with Image.open(path) as source:
+                    pixels = source.width * source.height
+                    if pixels > 48_000_000:
+                        raise ValueError("Image exceeds preview limit")
+                    # Repeated pans use the same decoded pixels. Limit this
+                    # to the active document and avoid copying large images.
+                    if self.level and pixels <= 12_000_000 and not pdf:
+                        source.load()
+                        self._source, self._identity = source.copy(), identity
+                    else:
+                        image = self.raster(source, size, pdf)
+            if self._source is not None:
+                image = self.raster(self._source, size, pdf)
         except Image.DecompressionBombError as exc:
             raise ValueError("Image exceeds preview limit") from exc
         except OSError:

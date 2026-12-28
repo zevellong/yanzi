@@ -20,7 +20,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from yanzi_cli.agents import AGENTS, HOSTS, indexes
-from yanzi_cli.workspace import scope, sessions, settings, web
+from yanzi_cli.workspace import scope, settings, web
 
 LAB = Path(__file__).resolve().parent
 ISSUES = (OSError, ValueError, subprocess.SubprocessError)
@@ -318,11 +318,11 @@ def register(root, spec, wid, main):
         raise ValueError("Agent exited during startup")
 
 
-def activate(root, target, *, reading=False, connected=True):
+def activate(root, target, *, reading=False, connected=True, rows=None):
     # Key tables and gesture buffers belong to the client, never to a hidden view.
     table = "preview" if target.preview else "root"
     args = []
-    for w in windows(root):
+    for w in rows if rows is not None else windows(root):
         if w.active and w.wid != target.wid:
             erase_layer(root, w.main)
             send(root, w.main, b"pause")
@@ -408,7 +408,10 @@ def resume_existing(root, host, sid):
 
 
 def create(root, spec, cwd):
+    from yanzi_cli.workspace import projects, sessions
+
     with lock(root, "operations"):
+        projects.track(root, cwd)
         wid, main = tm(
             root,
             "new-window",
@@ -452,6 +455,8 @@ def create(root, spec, cwd):
 
 
 def destroy(root):
+    from yanzi_cli.workspace import projects
+
     # Never stop a shared Agent daemon.
     # tmux signals its run-shell jobs during shutdown. The last pane hook
     # must outlive that signal, including when nobody is attached.
@@ -472,6 +477,7 @@ def destroy(root):
                         pass
                     else:
                         return
+        projects.cleanup(root)
         shutil.rmtree(root, ignore_errors=True)
     finally:
         for sig, handler in old.items():
@@ -560,13 +566,16 @@ def attach(root, first=False):
                         destroy(root)
 
 
-def start(spec, opts):
+def start(spec, opts, *, directory=""):
+    from yanzi_cli.workspace import projects, sessions
+
     base = runtime()
     base.mkdir(mode=0o700, exist_ok=True)
     if base.name == "yanzi" and not private(base):
         raise ValueError("Unsafe runtime directory")
     root = Path(tempfile.mkdtemp(dir=base, prefix="yanzi-"))
     try:
+        projects.track(root, directory)
         sock = str(root / "mux")
         if len(os.fsencode(sock)) > 85:
             raise ValueError("Runtime directory too long for a tmux socket")

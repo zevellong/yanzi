@@ -21,6 +21,7 @@ from rich.cells import cell_len, set_cell_size
 
 from yanzi_cli.workspace.scope import MAIN
 from yanzi_cli.workspace.scope import state as window_state
+from yanzi_cli.workspace.screen import ESCAPE, composer, fingerprint, parse
 
 LAB = Path(__file__).resolve().parent
 from yanzi_cli.workspace import open as opener
@@ -28,9 +29,6 @@ from yanzi_cli.workspace import open as opener
 tm = opener.tm
 tr = opener.tr
 web = opener.web
-ESCAPE = re.compile(
-    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\))"
-)
 BARE = re.compile(r"(?<!\S)(?:https?://|/[^/\s]+/)[^\s]*", re.IGNORECASE)
 LINE_REF = re.compile(
     r"(?<![^\s(\[\{<\"'`，。；：（【])"
@@ -61,54 +59,6 @@ def styled(raw, client_links=False):
         return ""
 
     return ESCAPE.sub(keep, raw)
-
-
-def parse(screen):
-    """Keep offsets in characters until all fragments of a label have been joined."""
-    uri = ""
-    for raw in screen.split("\n"):
-        text, spans, start = "", [], 0
-        for match in itertools.chain(ESCAPE.finditer(raw), [None]):
-            end = match.start() if match else len(raw)
-            if uri and start < end:
-                if spans and spans[-1][1:] == (len(text), uri):
-                    left = spans.pop()[0]
-                else:
-                    left = len(text)
-                spans.append((left, len(text) + end - start, uri))
-            text += raw[start:end]
-            if match:
-                if match[1] is not None:
-                    uri = match[1]
-                start = match.end()
-        yield text, spans
-
-
-def fingerprint(title, line):
-    return hashlib.sha256((title + "\0" + line).encode()).hexdigest()
-
-
-def remember_files():
-    # Codex 0.180 removes file OSC 8 (not web OSC 8) when F12 enters
-    # transcript mode. Retain targets only for identical visible lines in
-    # this thread. No prompt text, scrollback or session history is saved.
-    title = tm("display", "-p", "-t", MAIN, "#{pane_title}")
-    files = {}
-    raw = tm("capturep", "-peN", "-t", MAIN)
-    lines = []
-    for line, spans in parse(raw):
-        line = line.rstrip(" ")
-        lines.append(line)
-        targets = [[a, b, u] for a, b, u in spans if u.startswith("file://")]
-        key = fingerprint(title, line)
-        if files.setdefault(key, targets) != targets:
-            files[key] = []  # Same visible line, different destinations.
-    path = window_state().joinpath("reading-links")
-    path.write_text(json.dumps({k: v for k, v in files.items() if v}))
-    box = composer(lines, raw)
-    if box and box.start and "Back to bottom" not in lines[box.start - 1]:
-        return title
-    return None
 
 
 def valid(uri):
@@ -398,38 +348,14 @@ class Screen:
     body_end: int
 
 
-def capture(pane):
+def capture(pane, meta=None):
     # -N keeps spaces carrying background colour; exclude padding from lookup.
-    raw = tm(
-        "capturep", "-peNM" if pane.mode == "copy-mode" else "-peN", "-t", pane.name
-    )
+    prefix = ["display", "-p", "-t", pane.name, meta, ";"] if meta else []
+    raw = tm(*prefix, "capturep", "-peNM" if pane.mode == "copy-mode" else "-peN", "-t", pane.name)
+    if meta:
+        info, _, raw = raw.partition("\n")
     rows = [(line.rstrip(" "), spans) for line, spans in parse(raw)][: pane.height]
-    return raw, rows
-
-
-def composer(lines, raw=""):
-    """Codex draws either rules or a padded, shaded box around its composer."""
-    if raw:
-        painted = raw.split("\n")
-        # A transcript may contain older lines starting with ›. Only accept a
-        # highlighted blank upper margin, the prompt, and an end-of-box reset.
-        for top in range(min(len(painted), len(lines)) - 3, -1, -1):
-            if lines[top].strip() or not lines[top + 1].startswith("›"):
-                continue
-            if not re.search(r"\x1b\[[0-9;]*48;[25];", painted[top]):
-                continue
-            for after in range(max(top + 3, len(lines) - 4), len(lines)):
-                if not lines[after - 1].strip() and re.match(
-                    r"^(?:\x1b\[[0-9;]*m)*\x1b\[(?:0|49)?m", painted[after]
-                ):
-                    return range(top, after)
-
-    rules = [i for i, line in enumerate(lines) if line.lstrip().startswith("─" * 8)]
-    if len(rules) >= 2:
-        top, bottom = rules[-2:]
-        if top + 1 < bottom and lines[top + 1].lstrip().startswith(("›", "❯", "> ")):
-            return range(top, bottom + 1)
-    return range(0)
+    return (raw, rows, info) if meta else (raw, rows)
 
 
 def chat_target(rows, row, col, raw=None, *, activate=False):
@@ -510,11 +436,8 @@ def chat_target(rows, row, col, raw=None, *, activate=False):
 
 
 def output(pane):
-    meta = tm(
-        "display",
-        "-p",
-        "-t",
-        MAIN,
+    raw, rows, meta = capture(
+        pane,
         "#{cursor_flag}\t#{cursor_y}\t#{?@reading,1,0}\t"
         "#{?#{&&:#{@agents},#{==:#{pane_current_command},codex}},1,0}\t"
         "#{pane_current_path}\t#{pane_title}",
@@ -522,7 +445,6 @@ def output(pane):
     cursor, y, reading, local, cwd, title = meta.split("\t", 5)
     state = f"{cursor} {y} {reading} {local} {title}"
     base = Path(cwd) if cwd and Path(cwd).is_dir() else None
-    raw, rows = capture(pane)
     lines = [line for line, _ in rows]
     if pane.mode == "copy-mode":
         # -M can lose OSC 8. Match the exact underlying viewport by row, never

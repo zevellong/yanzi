@@ -2,7 +2,7 @@
 
 # Yanzi settings and keys
 
-[Home](../README.md) · [Common changes](#common-changes) · [Configuration files](#configuration-files) · [Custom shortcuts](#custom-shortcuts) · [Workspace shortcuts](#workspace-shortcuts) · [MCP](#mcp)
+[Home](../README.md) · [Common changes](#common-changes) · [Configuration files](#configuration-files) · [Custom shortcuts](#custom-shortcuts) · [Workspace shortcuts](#workspace-shortcuts) · [Projects and scratch sessions](#projects-and-scratch-sessions) · [MCP](#mcp)
 
 In Preview, press `?` and choose **Settings**. From a shell, run `yanzi settings` or open the effective key list with `yanzi keys`.
 
@@ -106,9 +106,48 @@ The defaults in Preview are `A` (`workspace.manage`), `<` (`workspace.previous`)
 
 In the manager, `1`–`9` switch by number. Digits in search remain text. Image and page controls `+`, `-` and PDF-only `M` map to `view.zoom_in`, `view.zoom_out` and `view.trim`. When zoomed in, movement keys pan and the line-start key (default `0`) resets the view.
 
+## Projects and scratch sessions
+
+Use `h` / `l`, Left / Right or a click to change tabs. Projects groups local history by full working directory. Same-name folders and subdirectories stay separate. Bookmarks appear first, then recent projects. Last turn reflects the newest session only when Codex provides a verified status.
+
+- Use `b` to star or unstar a project and `a` to add a folder. Unstarring keeps the files and sessions. Use `/` to find a name or path, `Enter` to see the project's sessions and `Esc` to return.
+- Press `n` on a project or in its session list to start there. Yanzi uses the project’s preferred agent, then the most recent agent, then the launcher default. Bookmarks do not enable `--yolo`.
+- On an agent tab, `n` keeps the selected agent. Press `Enter` or `.` for the current directory, `1–9` for the first nine bookmarks or the arrow keys for more. The same chooser opens with `F6` → `A` → `n`. Use Left / Right to change agents and `r` to resume a session.
+- Press `p` to type a literal path, including `~/`, spaces, absolute or relative paths. `Tab` prefers prefixes, then fuzzy matches in the current directory. Select with Up / Down, complete with `Tab` and accept with `Enter`. `Ctrl+U` clears the field. Confirm folder creation with `y`. `Esc` goes back one level.
+- Press `t` for a new folder under `$XDG_STATE_HOME/yanzi/scratch/` (default `~/.local/state/yanzi/scratch/`). Yanzi hides these sessions from its history and projects. Detached workspaces remain available. Closing the workspace removes empty scratch directories only. Files remain, and native agents may retain transcripts and logs.
+
+Bookmarks use file order in `~/.config/yanzi/projects.toml` (respects `XDG_CONFIG_HOME`). Optional fields include a short `name` and an `agent` of `codex`, `claude` or `agy`. Press `r` in Projects to reload changes.
+
+```toml
+[[projects]]
+path = "~/Projects/weather"
+name = "Weather"
+agent = "codex"
+```
+
 ## MCP
 
-Opt in per client. Yanzi leaves agent settings untouched. For Codex, add the following to `~/.codex/config.toml` and start a new window with `yanzi --no-daemon new`. If needed, replace the command with the absolute path from `command -v yanzi`.
+### Try one Codex session
+
+Run this from your project directory. It leaves global settings unchanged. In Codex, run `/mcp` and look for `yanzi: connected (4 tools)`.
+
+```sh
+yanzi --codex --no-daemon new \
+  -c 'mcp_servers.yanzi={command="yanzi",args=["mcp"],env_vars=["YANZI_SOCKET","TMUX_PANE"]}'
+```
+
+### Four prompts to try
+
+Use your own file and page number. For code, try “Highlight line 142 of `src/auth.py` in Side.” The comparison prompt also works in an empty project.
+
+1. “Show page 3 of `report.pdf` in Side.”
+2. “Compare retries with a fixed delay and exponential backoff in a temporary Side card. Link the original design and code lines if available.”
+3. “Explain the error I selected in Side with `v`.” Select text, press `i`, then ask.
+4. “Which agent windows are open in this workspace?”
+
+### Set up your agent
+
+**Codex** · Add this block to `~/.codex/config.toml`, then run `yanzi --codex --no-daemon new`.
 
 ```toml
 [mcp_servers.yanzi]
@@ -116,8 +155,6 @@ command = "yanzi"
 args = ["mcp"]
 env_vars = ["YANZI_SOCKET", "TMUX_PANE"]
 ```
-
-Try “Show page 3 of report.pdf in Side” with a file in your project. The client runs `yanzi mcp` over stdio, with no listening network port. Other clients also need to forward both window variables above.
 
 **Claude Code and agy** each have a registration command. Run the relevant one from your project shell, then open that agent in Yanzi. The MCP process needs to inherit `YANZI_SOCKET` and `TMUX_PANE`. Do not hard-code one pane’s values in a config file.
 
@@ -128,17 +165,46 @@ agy mcp add yanzi yanzi mcp
 
 [Claude Code MCP](https://code.claude.com/docs/en/mcp) · [Antigravity CLI MCP](https://antigravity.google/docs/build-mcp-servers/)
 
+### Tools and temporary cards
+
 | Tool | Behavior |
 | --- | --- |
 | `yanzi_preview` | Show a readable local file under the current working directory. Use one-based `line` or `page`, or set `view` to `table` or `text`. Keeps input focus and never opens an external app. An accepted request may still be rendering. |
-| `yanzi_context` | Return Side visibility, up to six local project tabs and available line or page information. Only `include_selection=true` returns selected text, up to 2,048 characters. After `v` / `V` followed by `i`, the same view remembers the selection coordinates for up to 90 seconds. |
+| `yanzi_note` | Pin a temporary comparison without taking focus. Supply `title`, `content` and optionally `format` (default `md`). |
+| `yanzi_context` | Return Side visibility, up to six local project tabs and available line or page information. Ask for selected text only when needed. |
 | `yanzi_windows` | List window numbers, agent types, project directory names and known states in this workspace. Conversation text stays private. |
 
-**Shared Codex daemon** processes may lack window identity. Unverified calls fail by default. To accept the risk of directory matching, use `args = ["mcp", "--project-fallback"]`. Without identity this only allows a preview if exactly one window in attached workspaces matches the current directory and it is an active local Codex window. Reads remain disabled. Prefer the direct configuration above for multiple agents in the same directory.
+`count` counts all open project file tabs. `tabs` lists at most six. Temporary cards have their own `notes` list and the current card’s title in `note`. A single visible card can therefore give `visible: true` and `count: 0`.
 
-Direct, unpinned connections follow `/new` and `/resume` within the same pane. Each thread keeps its own Side tabs. Until the first message registers a new thread, calls may return `no_active_window` to protect the previous thread. Connections using `CODEX_THREAD_ID` or `--project-fallback` stay pinned to the original thread.
+**Temporary cards** appear as ✦ tabs. In Preview, press `T` and search by title or type `note`. Click a link or use `f` to follow it. Press `^` to return, `1` for Output or `i` to type. Relative links use the project directory where the card was created.
 
-When a tool returns `unavailable: true`, check `reason`. For `not_found` or `invalid_arguments`, verify the path or arguments and correct the call once. For `busy`, `outside_project`, `no_active_window` or `unavailable`, use a regular link without retrying.
+```json
+{"title":"Design review","content":"[Original](docs/design.md#L40) vs `src/auth.py:142`"}
+```
+
+Use up to 40 characters for the title and 64 KiB of UTF-8 for the body. Formats include Markdown, plain text, diff, CSV, TSV, JSON and common source languages. HTML and SVG are disabled. Reusing a title updates that thread's card. Each window holds up to eight cards across its threads. Press `x` to close one and free a slot.
+
+### Troubleshooting in 30 seconds
+
+| Symptom | What to check |
+| --- | --- |
+| Is Yanzi connected? | In Codex or [Claude Code](https://code.claude.com/docs/en/mcp), use `/mcp` and inspect the Yanzi tools. This build has four. If only three appear, check whether the installed build includes `yanzi_note` and restart the agent after updating. |
+| Command not found | Run `command -v yanzi` in your shell. Use the absolute path for the MCP server command if the client cannot find `~/.local/bin`. |
+| `no_active_window` | Start the agent inside Yanzi and switch to its window. After `/new`, send the first message. For a shared Codex daemon try `yanzi --codex --no-daemon new` with the configuration above. |
+| `busy` | Finish the active search, selection or side chat. Press `i` to return to input before asking again. |
+| `note_limit` | Close a card with `x` or update one by reusing its title in the same thread. |
+
+When `unavailable: true`, check `reason`. For `not_found` or `invalid_arguments`, verify the path or arguments and correct the call once. For `busy`, `note_limit`, `outside_project`, `no_active_window` or `unavailable`, avoid automatic retries. Leave a link or the comparison in the reply.
+
+**Shared Codex daemon** · If no window identity reaches the server, the default is to decline. With `args = ["mcp", "--project-fallback"]`, a file or card can be shown only when a single attached window matches the working directory and it is the active local Codex window. Reads remain disabled without identity. Prefer a direct connection when multiple agents share a project.
+
+Direct, unpinned connections follow `/new` and `/resume` in the same pane. Each thread keeps its own Side tabs. Connections using `CODEX_THREAD_ID` or `--project-fallback` stay pinned to the original thread.
+
+### Privacy and scope
+
+- Yanzi MCP uses local stdio and a private workspace socket. It listens on no network port. Tool results go to the requesting agent.
+- `yanzi_preview` only reads files within the current project directory. It rejects paths and symlinks that resolve outside it. The tools cannot launch desktop apps or run arbitrary commands.
+- Selection text requires `include_selection=true` and is capped at 2,048 characters. After `v` or `V` followed by `i`, the same view can recover the selection for up to 90 seconds. Cards live in Side memory until closed. Detaching keeps Side alive.
 
 ### Optional display rules
 
@@ -160,3 +226,15 @@ mkdir -p "$skills_dir" &&
 ```
 
 The skill suggests showing one finished result in most replies, up to three with the key item last. It grants no permissions.
+
+### Turn off MCP or the skill
+
+A one-session trial ends when that Codex process exits. For a saved setup, undo only the registration you added, then restart the agent.
+
+| Agent | Remove the registration |
+| --- | --- |
+| Codex | Remove the `[mcp_servers.yanzi]` block from `~/.codex/config.toml`. |
+| Claude Code | Run `claude mcp remove yanzi` in the project where you registered it. |
+| agy | Run `agy mcp remove yanzi`. |
+
+To disable only the skill, move its `yanzi-preview` directory out of the skills folder listed above. The MCP tools remain available.

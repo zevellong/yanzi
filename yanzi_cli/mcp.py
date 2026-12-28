@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -13,6 +14,31 @@ from yanzi_cli import version
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 POSITION = {"type": "integer", "minimum": 1, "maximum": 10_000_000}
 PREVIEW = "yanzi_preview"
+NOTE = "yanzi_note"
+NOTE_FORMATS = (
+    "md",
+    "txt",
+    "diff",
+    "csv",
+    "tsv",
+    "json",
+    "py",
+    "js",
+    "ts",
+    "rs",
+    "go",
+    "sh",
+    "sql",
+    "toml",
+    "yaml",
+    "c",
+    "cpp",
+    "java",
+    "r",
+)
+NOTE_BYTES = 64 * 1024
+# Clients may JSON-escape every character, including non-ASCII text.
+MAX_REQUEST = 6 * NOTE_BYTES + 16384
 CONTEXT = "yanzi_context"
 WINDOWS = "yanzi_windows"
 
@@ -25,6 +51,7 @@ def unavailable(exc):
     reason = str(exc) if isinstance(exc, ToolError) else ""
     if reason not in {
         "busy",
+        "note_limit",
         "not_found",
         "outside_project",
         "invalid_arguments",
@@ -42,6 +69,8 @@ def tool(name, description, properties):
     schema = {"type": "object", "properties": properties, "additionalProperties": False}
     if name == PREVIEW:
         schema["required"] = ["path"]
+    elif name == NOTE:
+        schema["required"] = ["title", "content"]
     return {"name": name, "description": description, "inputSchema": schema}
 
 
@@ -54,6 +83,17 @@ TOOLS = [
             "line": POSITION,
             "page": POSITION,
             "view": {"type": "string", "enum": ["table", "text"]},
+        },
+    ),
+    tool(
+        NOTE,
+        "Pin a short temporary comparison, correction or excerpt in Side (64 KiB UTF-8). "
+        "Same title updates the card. Link to project files with relative paths and #L42. "
+        "Prefer yanzi_preview for existing files. Do not duplicate the reply.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 40},
+            "content": {"type": "string", "minLength": 1, "maxLength": NOTE_BYTES},
+            "format": {"type": "string", "enum": list(NOTE_FORMATS), "default": "md"},
         },
     ),
     tool(
@@ -96,6 +136,24 @@ def validate(name, args):
             and args.get("view") == "table"
         ):
             raise ToolError("invalid_arguments")
+    if name == NOTE:
+        title, body = args.get("title"), args.get("content")
+        if (
+            not isinstance(title, str)
+            or not title.isprintable()
+            or not title.strip()
+            or len(title) > 40
+            or args.get("format", "md") not in NOTE_FORMATS
+            or not isinstance(body, str)
+            or not body.strip()
+            or re.search(
+                r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]",
+                body,
+            )
+            or len(body.encode()) > NOTE_BYTES
+        ):
+            raise ToolError("invalid_arguments")
+        args["title"] = title.strip()
     if name == CONTEXT and type(args.get("include_selection", False)) is not bool:
         raise ToolError("invalid_arguments")
 
@@ -209,7 +267,7 @@ class Client:
         from yanzi_cli.workspace import hub, scope
 
         validate(name, args)
-        if not self.inherited and name != PREVIEW:
+        if not self.inherited and name not in (PREVIEW, NOTE):
             raise ToolError("no_active_window")
         try:
             root, w, project = resolve(self.fallback)
@@ -249,6 +307,7 @@ class Client:
 
         if name == PREVIEW:
             args["path"] = str(target(project, args))
+        if name in (PREVIEW, NOTE):
             if hub.tm(
                 root,
                 "display",
@@ -257,14 +316,17 @@ class Client:
                 "#{pane_active}:#{@fullscreen}:#{E:@native_side}",
             ) not in ("1::0", "1:0:0", "1::", "1:0:"):
                 raise ToolError("busy")
-        msg = b"mcp " + json.dumps([name, args, str(project), w.sid]).encode()
+        msg = (
+            b"mcp "
+            + json.dumps([name, args, str(project), w.sid], ensure_ascii=False).encode()
+        )
         with (
             socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as reply,
             tempfile.TemporaryDirectory(dir=state, prefix="m") as folder,
         ):
             reply.bind(str(Path(folder) / "r"))
             reply.settimeout(5)
-            if name == PREVIEW:
+            if name in (PREVIEW, NOTE):
                 previous = {
                     k: os.environ[k]
                     for k in ("YANZI_SOCKET", "YANZI_HOST")
@@ -334,6 +396,8 @@ def request(data, client):
         UnicodeError,
     ) as exc:
         result = unavailable(exc)
+    if name == NOTE and result.get("unavailable"):
+        result["fallback"] = "Keep the comparison in the reply."
     return reply(
         result={
             "content": [
@@ -368,11 +432,11 @@ def main(args):
         return 0 if help_requested else 2
     client = Client(bool(args))
     stream = sys.stdin.buffer
-    while line := stream.readline(65537):
+    while line := stream.readline(MAX_REQUEST + 1):
         try:
-            if len(line) > 65536:
+            if len(line) > MAX_REQUEST:
                 while line and not line.endswith(b"\n"):
-                    line = stream.readline(65537)
+                    line = stream.readline(MAX_REQUEST + 1)
                 raise ValueError
             output = request(json.loads(line), client)
         except (ValueError, RecursionError):

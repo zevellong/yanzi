@@ -491,6 +491,8 @@ class Side:
             return tabs
         if self.active_agent:
             self.restore(tabs)
+        if tabs.items:
+            tabs.items[tabs.index].release_raster()
         self.books[self.thread] = (
             tabs,
             self.reading,
@@ -535,7 +537,7 @@ class Side:
         return tabs
 
     def receive(self, tabs):
-        msg, peer = self.inbox.recvfrom(65536)
+        msg, peer = self.inbox.recvfrom(160 * 1024)
         if msg == b"prepare":
             return
         if msg.startswith(b"mcp "):
@@ -615,6 +617,8 @@ class Side:
                     view.notice = ""
             return
         if msg == b"pause":
+            if tabs.items:
+                tabs.items[tabs.index].release_raster()
             self.suspended = True
             self.prefix = ""
             self.count = 0
@@ -753,7 +757,7 @@ class Side:
                 timeout = tabs.browser.timeout()
             elif view.monitor:
                 timeout = view.monitor.refresh(view)
-            elif view.text and not (view.web or view.paged or view.browsing):
+            elif view.text and not (view.web or view.paged or view.browsing or view.note):
                 # Only stat the visible file after a quiet second, never on drag events.
                 watch_text = True
                 timeout = 1.0

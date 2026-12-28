@@ -5,7 +5,7 @@
 <p align="center"><strong>Enhanced previews for AI agent CLIs</strong><br>
 Use Vim motions and Vimium-style link hints to read answers, follow links and preview files in your terminal.</p>
 
-<p align="center"><a href="#features">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#reading-and-previewing">Reading and previewing</a> · <a href="#work-with-multiple-agents">Multiple agents</a> · <a href="#preview-tools">Preview tools</a> · <a href="docs/settings-reference.en.md">Settings and keys</a> · <a href="#faq">FAQ</a></p>
+<p align="center"><a href="#features">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#reading-and-previewing">Reading and previewing</a> · <a href="#work-with-multiple-agents">Multiple agents</a> · <a href="#preview-tools">Preview tools</a> · <a href="#agent-previews-with-mcp">MCP</a> · <a href="docs/settings-reference.en.md">Settings and keys</a> · <a href="#faq">FAQ</a></p>
 
 Use Codex, Claude Code or agy as usual. To check a reply, press <kbd>F6</kbd> for Preview and <kbd>f</kbd> to follow a link. Press <kbd>i</kbd> to pick up your draft where you left off.
 
@@ -13,17 +13,13 @@ Use Codex, Claude Code or agy as usual. To check a reply, press <kbd>F6</kbd> fo
 
 *Recorded in Konsole over 13 seconds using a sample project, offline data and simulated background agents.*
 
-- **Check files over SSH.** Read charts, PDFs, tables and specific lines of code beside the answer without downloading them first.
-- **Keep several projects running.** Mix agents in one workspace, reconnect after a dropped connection and spot pending Codex approvals or questions in the footer.
-- **Find your place in a long reply.** Follow links with `f` and find recent charts with `T`. In Codex, browse answers with `a` and copy the complete original Markdown with `y`.
-
 ## Features
 
-- **Vim and Vimium-style navigation** brings familiar reading and browsing controls to agent output.
-- **In-terminal previews** put images, documents and tables alongside the answer.
-- **Vomnibar-style search** covers open tabs and recent files and directories in the current window.
-- **Keyboard and mouse support** lets you work entirely from the keyboard or use the mouse whenever you like.
-- **A unified session picker** lets you run Codex, Claude Code and agy in one workspace with independent Side previews.
+- **Read long answers with Vim and Vimium controls.** Navigate, follow links and copy text from the keyboard, or click, scroll and drag to select.
+- **Check files side by side.** View charts, PDFs, HTML, tables and highlighted source lines beside the answer, even over SSH.
+- **Find a preview again.** Vomnibar-style search covers open tabs and recently viewed files and directories in the current window.
+- **Start from a project.** Bookmark a directory and open Codex, Claude Code or agy there without changing directories first. Each agent window keeps its own previews.
+- **Let the agent choose what to show.** With [optional MCP tools](#agent-previews-with-mcp), the agent can open a report or pin a temporary comparison while you keep typing.
 
 ## Quick start
 
@@ -58,10 +54,12 @@ The installer handles Python dependencies. Yanzi finds `codex`, `claude` and `ag
 
 ![The session picker with agent tabs, recent sessions, projects and timestamps](docs/images/en-sessions.png)
 
+*The picker shown here lists sessions by agent. In the development build, the Projects tab on the far left also lets you start from a bookmarked directory.*
+
 - Use `←` / `→` or `h` / `l` for agents and `↑` / `↓` or `k` / `j` for sessions. You can also click a tab, scroll and click a session.
 - Press `s` to open settings and return to the picker after saving. Gold marks approval or input requests, cyan marks active turns, red marks failures and gray marks completed turns.
 - The Codex **Last turn** column refreshes visible rows every two seconds without reordering them. It reads local paginated history. Missing records show **Unknown**. Approval and input requests appear only when Codex records them.
-- Press `Enter` to resume in the original project or `n` to start here. Use `/` to filter by title, path or ID, `Esc` to cancel a search, `r` to refresh and `q` to quit.
+- Press `Enter` to resume in the original project or `n` to choose a new working directory. Use `/` to filter by title, path or ID, `Esc` to cancel a search, `r` to refresh and `q` to quit.
 - The picker remembers the last agent you launched. Browsing and quitting leaves it unchanged. To pin a default, run `yanzi settings`, choose **General → Default agent** and press `s`.
 
 | Task | Command |
@@ -75,6 +73,10 @@ The installer handles Python dependencies. Yanzi finds `codex`, `claude` and `ag
 | Start Codex without its shared daemon | `yanzi --no-daemon new` |
 | Change preferences or shortcuts | `yanzi settings` or `yanzi keys` |
 
+**Start from anywhere.** In the leftmost Projects tab, star a project with `b` or add a directory with `a`. Search with `/`, press `Enter` to browse sessions across agents for that directory, or press `n` to start there.
+
+From an agent tab, press `n`, then `Enter` for the current directory, `1–9` for a saved project, `p` for a path with `Tab` completion or `t` for a private scratch folder. Temporary sessions stay out of Yanzi’s history. The native CLI may still record them. See [Projects and scratch sessions](docs/settings-reference.en.md#projects-and-scratch-sessions).
+
 Common flags such as `yanzi --yolo` still work directly. Unknown flags stop before daemon startup. Use `yanzi --codex ...` for other native Codex options.
 
 ### 3. Try a preview
@@ -83,14 +85,14 @@ Run `yanzi new` in a project directory. When the composer appears, press `F6` �
 
 ## Work with multiple agents
 
-Press `F6` for Preview, then `A` for Agent windows. Press `n` to open the session picker. You can run agy alongside two Codex windows and Claude Code. Each window keeps its own draft, Side tabs, directory, reading position and selection.
+Press `F6` for Preview, then `A` for Agent windows. Press `n` to choose the new window’s working directory. Switch agents with Left / Right or press `r` to resume an existing session. You can run agy alongside two Codex windows and Claude Code. Each window keeps its own draft, Side tabs, directory, reading position and selection.
 
 | Where | Actions |
 | --- | --- |
 | Preview | `<` / `>` cycle through agent windows, `H` / `L` switch Side tabs, `i` returns to input |
 | Agent windows | `1`–`9` jump by window number, `/` filters the list, `j` / `k` or arrow keys select, `Enter` or a click switches windows, `Esc` goes back |
 | Agent windows | `x` closes the selected window, `d` detaches the workspace, `Q` closes all windows. Confirm closing with `y` |
-| Session picker | Left / right choose the agent. Up / down and Enter resume a session. Press `n` to start in the originating window’s directory |
+| Session picker | Left / right choose the agent. Up / down and Enter resume a session. Press `n` to choose a directory, starting with the originating window’s folder |
 
 A footer badge like `[2/4 · ⚠1]` means you are in window 2 of 4 and one other window needs approval or input. Only verified local Codex turn records contribute to this count. Claude Code and agy show as open. Side chats and subagents do not count as windows.
 
@@ -122,7 +124,7 @@ A footer badge like `[2/4 · ⚠1]` means you are in window 2 of 4 and one other
 
 ### Find a chart you just viewed
 
-Even after closing the tab for `power.png` in the screenshot, you can press `T` and type `pwr png` to find it again. You can skip letters in a filename and separate search terms with spaces. Add part of the parent directory to narrow down files with the same name. To find a phrase in the current text, use `/`.
+Suppose you just closed `power.png`. Press `T` and type `pwr png` to find it again. You can skip letters in a filename and separate search terms with spaces. Add part of the parent directory to narrow down files with the same name. To find a phrase in the current text, use `/`.
 
 ### Find an answer and follow up
 
@@ -178,7 +180,18 @@ For multi-page PDF and static HTML previews, `Space` goes forward and `Shift+Spa
 
 The Kitty terminal is optional. SSH and web clients do not select Kitty graphics automatically. On a compatible client, try `YANZI_IMAGE=kitty yanzi`. Use `YANZI_IMAGE=sixel yanzi` or `YANZI_IMAGE=symbols yanzi` to override it.
 
-To have an agent show a report at a specific page while you keep typing, see [optional MCP tools and display rules](docs/settings-reference.en.md#mcp).
+## Agent previews with MCP
+
+With MCP enabled, an agent can show a chart, highlight a line of code or pin a temporary comparison with `yanzi_note` in Side. Your cursor stays in the input box.
+
+Try it for one Codex session without changing global settings. Run `/mcp` to check for all four tools.
+
+```sh
+yanzi --codex --no-daemon new \
+  -c 'mcp_servers.yanzi={command="yanzi",args=["mcp"],env_vars=["YANZI_SOCKET","TMUX_PANE"]}'
+```
+
+Ask “Pin a comparison of the two options in Side and link to the original design.” See [MCP setup for Claude Code and agy, optional skill and troubleshooting](docs/settings-reference.en.md#mcp).
 
 ## FAQ
 

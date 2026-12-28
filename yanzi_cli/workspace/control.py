@@ -49,12 +49,14 @@ def show(action):
 
 def await_flag(expr, timeout=0.45):
     deadline = time.monotonic() + timeout
+    pause = 0.004
     while True:
         if fmt(expr) == "1":
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.015)
+        time.sleep(pause)
+        pause = min(0.015, pause * 2)
 
 
 def cancel_native(state):
@@ -75,22 +77,26 @@ def cancel_native(state):
 
 
 def input_mode():
-    tm("set", "-wu", "-t", MAIN, "@FOLLOW", ";", "setenv", "-gu", "YANZI_MOUSE_MARK",
-       ";", "setenv", "-gu", "YANZI_NATIVE_PRESS")
-    left, zoom, hidden, copy, reading = fmt(
-        "#{pane_active}|#{window_zoomed_flag}|#{@side_hidden}|#{pane_in_mode}|#{@reading}"
+    left, zoom, hidden, copy, reading, finding = fmt(
+        "#{pane_active}|#{window_zoomed_flag}|#{@side_hidden}|#{pane_in_mode}|#{@reading}|#{E:@finding}"
     ).split("|")
-    tm("set", "-w", "-t", MAIN, "@last_side", str(int(left == "0" and not hidden)))
+    changes = [
+        "set", "-wu", "-t", MAIN, "@FOLLOW", ";",
+        "setenv", "-gu", "YANZI_MOUSE_MARK", ";",
+        "setenv", "-gu", "YANZI_NATIVE_PRESS", ";",
+        "set", "-w", "-t", MAIN, "@last_side", str(int(left == "0" and not hidden)),
+    ]
     if zoom == "1" and not hidden:
-        tm("resize-pane", "-Z")
+        changes += [";", "resize-pane", "-Z"]
     if left == "0":
-        tm("select-pane", "-t", MAIN)
+        changes += [";", "select-pane", "-t", MAIN]
+    if copy == "1":
+        changes += [";", "send-keys", "-t", MAIN, "-X", "cancel"]
+    tm(*changes)
     if zoom == "1" and not hidden:
         notify("resume")
-    if copy == "1":
-        tm("send-keys", "-t", MAIN, "-X", "cancel")
     if reading:
-        if fmt("#{E:@finding}") == "1":
+        if finding == "1" or (copy == "1" and fmt("#{E:@finding}") == "1"):
             cancel_native("finding")
             await_flag("#{E:@transcript}", 0.7)
         # Never type q into an unrecognised screen (especially an approval).
@@ -147,8 +153,8 @@ def pending_turn(title):
 
 def preview_mode(restore=True):
     host = os.getenv("YANZI_HOST", "codex")
-    current, exe, cursor, mode, last, hidden, panes = fmt(
-        "#{pane_active}|#{pane_current_command}|#{cursor_flag}|#{pane_in_mode}|#{@last_side}|#{@side_hidden}|#{window_panes}"
+    current, exe, cursor, mode, last, hidden, panes, chat = fmt(
+        "#{pane_active}|#{pane_current_command}|#{cursor_flag}|#{pane_in_mode}|#{@last_side}|#{@side_hidden}|#{window_panes}|#{E:@native_side}"
     ).split("|")
     if current == "0":
         tm("select-pane", "-t", MAIN)
@@ -159,12 +165,12 @@ def preview_mode(restore=True):
             return False
         # A native chat owns its own input and F12. Hide it before opening
         # the main transcript so restoring a preview cannot create a third column.
-        if fmt("#{E:@native_side}") == "1":
+        if chat == "1":
             tm("if-shell", "-t", MAIN, "-F", "#{E:@native_side}", f"send-keys -t {MAIN} C-x o")
             if not await_flag("#{!:#{E:@native_side}}"):
                 return False
-        from yanzi_cli.workspace.hints import remember_files
-        title = remember_files()
+        from yanzi_cli.workspace.screen import remember_files
+        title = remember_files(tm)
         follow = "" if marked else pending_turn(title)
         tm("set", "-w", "-t", MAIN, "@FOLLOW", follow, ";",
            "set", "-w", "-t", MAIN, "@reading", "1", ";", "send-keys", "-t", MAIN, "F12")
@@ -190,15 +196,10 @@ def preview_mode(restore=True):
         "-T",
         "preview",
     )
-    from yanzi_cli.workspace.settings import load as load_settings
-    if (
-        restore
-        and last == "1"
-        and not hidden
-        and panes == "2"
-        and load_settings()["remember_focus"]
-    ):
-        notify("side")
+    if restore and last == "1" and not hidden and panes == "2":
+        from yanzi_cli.workspace.settings import load as load_settings
+        if load_settings()["remember_focus"]:
+            notify("side")
     return True
 
 
@@ -543,6 +544,9 @@ def search_locations(rows, query):
     for number, badge, raw in rows:
         path = Path(raw)
         name, full = path.name.casefold(), raw.casefold()
+        note = raw.startswith("✦ ")
+        if note:
+            full += " note 临时"
         score = 0
         for term in terms:
             letters = iter(name)
@@ -557,7 +561,8 @@ def search_locations(rows, query):
             else:
                 break
         else:
-            label = f"{badge:>3}  {path.name or '/'}   {path.parent}"
+            parent = ("Temp" if os.getenv("YANZI_LANG") == "en" else "临时") if note else path.parent
+            label = f"{badge:>3}  {path.name or '/'}   {parent}"
             ranked.append((score, number, label))
     return [(i, label) for _, i, label in sorted(ranked)]
 

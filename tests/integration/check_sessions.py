@@ -118,8 +118,15 @@ input()
                     )
             if expected:
                 terminal.wait(lambda screen: "HOST_OK" in screen)
-                assert json.loads(marker.read_text()) == expected, marker.read_text()
-                assert state.read_text().strip() == expected[0]
+                invoked = json.loads(marker.read_text())
+                if expected == "scratch":
+                    scratch = Path(invoked[1])
+                    assert scratch.parent == home / ".local/state/yanzi/scratch"
+                    assert scratch.is_dir() and not list(scratch.iterdir())
+                    assert invoked[0] == "claude" and invoked[2] == []
+                else:
+                    assert invoked == expected, invoked
+                assert state.read_text().strip() == invoked[0]
                 assert not (
                     home / "app-server-control/app-server-control.sock"
                 ).exists()
@@ -132,7 +139,9 @@ input()
         db.execute("UPDATE threads SET history_mode='paginated'")
     with sqlite3.connect(home / "thread_history_1.sqlite") as db:
         db.execute("CREATE TABLE thread_turns(thread_id, rollout_ordinal, status)")
-        db.execute("INSERT INTO thread_turns VALUES(?,1,'waitingOnApproval')", (codex_id,))
+        db.execute(
+            "INSERT INTO thread_turns VALUES(?,1,'waitingOnApproval')", (codex_id,)
+        )
     with parts["Terminal"](root, env, []) as terminal:
         terminal.wait(lambda _: "等待审批".encode() in terminal.buf)
         with sqlite3.connect(home / "thread_history_1.sqlite") as db:
@@ -144,7 +153,9 @@ input()
         terminal.wait(lambda _: "CodexRow".encode() in terminal.buf)
         fcntl.ioctl(terminal.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         os.write(terminal.fd, b"s")
-        terminal.wait(lambda _: b"yanzi Settings" in terminal.buf and b"(1/11)" in terminal.buf)
+        terminal.wait(
+            lambda _: b"yanzi Settings" in terminal.buf and b"(1/11)" in terminal.buf
+        )
         os.write(terminal.fd, b"\tj")
         terminal.wait(lambda _: b"(2/11)" in terminal.buf)
         terminal.buf = b""
@@ -170,7 +181,114 @@ input()
         [(b"", "AgyRow"), (b"\x1b[D", "ClaudeRow"), (b"/Row1\r\r", None)],
         ["claude", str(project), ["--resume", second]],
     )
-    drive([], [(b"", "ClaudeRow"), (b"n", None)], ["claude", str(root), []])
+    drive(
+        [],
+        [(b"", "ClaudeRow"), (b"n", "Current directory"), (b"\r", None)],
+        ["claude", str(root), []],
+    )
+    drive(
+        [],
+        [
+            (b"", "ClaudeRow"),
+            (b"n", "Temporary session"),
+            (b"\x1b", "ClaudeRow"),
+            (b"q", None),
+        ],
+    )
+    drive(
+        [],
+        [(b"", "ClaudeRow"), (b"np", "Tab Complete"), ("项\t\r".encode(), None)],
+        ["claude", str(project), []],
+    )
+    drive(
+        [],
+        [
+            (b"", "ClaudeRow"),
+            (b"np", "Tab Complete"),
+            (b"new project/sub\r", "Create this directory?"),
+            (b"y", None),
+        ],
+        ["claude", str(root / "new project/sub"), []],
+    )
+    print("PASS current, cancel, Unicode Tab completion and explicit project creation")
+    drive([], [(b"", "ClaudeRow"), (b"hh", "Star/unstar"), (b"b", "★"), (b"q", None)])
+    bookmarks = home / ".config/yanzi/projects.toml"
+    assert str(project) in bookmarks.read_text()
+    drive(
+        [],
+        [(b"", "ClaudeRow"), (b"n", "★"), (b"1", None)],
+        ["claude", str(project), []],
+    )
+    drive(
+        [],
+        [
+            (b"", "ClaudeRow"),
+            (b"hh", "Star/unstar"),
+            (b"\r", "AgyRow"),
+            (b"/Row1\r\r", None),
+        ],
+        ["claude", str(project), ["--resume", second]],
+    )
+    drive(
+        [],
+        [
+            (b"", "ClaudeRow"),
+            (b"hh", "Star/unstar"),
+            (b"a", "Add project folder"),
+            (b"new project/sub\r", "sub"),
+            (b"q", None),
+        ],
+    )
+    drive(
+        [],
+        [(b"", "ClaudeRow"), (b"n2", None)],
+        ["claude", str(root / "new project/sub"), []],
+    )
+    drive(
+        [],
+        [(b"", "ClaudeRow"), (b"hh", "Star/unstar"), (b"n", None)],
+        ["agy", str(project), []],
+    )
+    drive(
+        [],
+        [
+            (b"", "AgyRow"),
+            (b"h", "ClaudeRow"),
+            (b"n", "Current directory"),
+            (b"t", "HOST_OK"),
+        ],
+        "scratch",
+    )
+    assert not list((home / ".local/state/yanzi/scratch").iterdir())
+    drive(
+        [],
+        [
+            (b"", "ClaudeRow"),
+            (b"hh", "Star/unstar"),
+            ("/项目".encode(), None),
+            (b"\r\r", "AgyRow"),
+            (b"\x1b", "Star/unstar"),
+            (b"b", None),
+            (b"q", None),
+        ],
+    )
+    assert str(project) not in bookmarks.read_text()
+    drive(
+        [],
+        [
+            (b"", "ClaudeRow"),
+            (b"np", "Tab Complete"),
+            (b"do-not-create\r", "Create this directory?"),
+            (b"\x1b", "Tab Complete"),
+            (b"\x1b", "Current directory"),
+            (b"q", None),
+        ],
+    )
+    assert not (root / "do-not-create").exists()
+    print(
+        "PASS shared bookmarks, numbered new, mixed filtered resume, project agent and scratch"
+    )
+
     print("PASS switch, resume, search, new, last used, exit without selection")
     config = home / ".config/yanzi/settings.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -179,7 +297,7 @@ input()
         [],
         [
             (b"", "AgyRow"),
-            (b"\x1b[<0;15;2M\x1b[<0;15;2m", "ClaudeRow"),
+            (b"\x1b[<0;26;2M\x1b[<0;26;2m", "ClaudeRow"),
             (b"\x1b[<0;7;5M\x1b[<0;7;5m", None),
         ],
         ["claude", str(project), ["--resume", first]],

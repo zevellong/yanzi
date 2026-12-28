@@ -159,3 +159,57 @@ def test_kitty_transfer_and_local_detection(monkeypatch):
     assert data.count(b"\033\033[4;82H") == 4 and b"i=41," in data
     with unittest.TestCase().assertRaises(ValueError):
         module["frame"](b"\033[Hhello", 41, 4, 82)
+
+
+def test_decoded_cache_lifetime(tmp_path):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from yanzi_cli.preview.graphics import Viewport
+
+    image = tmp_path / "chart.png"
+    Image.new("RGB", (70, 50), "red").save(image)
+    viewport = Viewport()
+    viewport.change("view.zoom_in")
+    with patch.object(Image, "open", wraps=Image.open) as opened:
+        viewport.prepare(image, BytesIO(), (64, 36))
+        viewport.change("view.zoom_in")
+        viewport.prepare(image, BytesIO(), (64, 36))
+        assert opened.call_count == 1
+        Image.new("RGB", (100, 90), "blue").save(image)
+        output = viewport.prepare(image, BytesIO(), (64, 36))
+        assert opened.call_count == 2
+        assert Image.open(output).getpixel((0, 0)) == (0, 0, 255)
+        viewport.release()
+        assert viewport._source is None
+
+
+def test_pdf_single_page_cache(tmp_path):
+    from PIL import Image
+
+    from yanzi_cli.preview import side_view
+
+    source = tmp_path / "book.pdf"
+    source.touch()
+    view = side_view.Viewer(source, tmp_path)
+    view.pdf_pages = view.total = 4
+
+    def render(tool, *args):
+        assert tool == "pdftoppm" and "-png" not in args
+        number = int(args[args.index("-f") + 1])
+        assert args[args.index("-l") + 1] == str(number)
+        Image.new("RGB", (16, 16), (number, 0, 0)).save(args[-1].with_suffix(".ppm"))
+
+    with patch.object(side_view, "run", side_effect=render) as poppler:
+        path = view.picture()
+        assert view.picture() == path
+        assert poppler.call_count == 1
+        view.page = 1
+        assert view.picture() == path
+        assert Image.open(path).getpixel((0, 0))[0] == 2
+        view.viewport.change("view.zoom_in")
+        view.picture()
+        assert poppler.call_count == 3 and list(tmp_path.glob("*.ppm")) == [path]
+        view.release_raster()
+        assert not path.exists()

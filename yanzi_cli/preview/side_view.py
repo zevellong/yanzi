@@ -1,6 +1,7 @@
 """Temporary right-hand document pane for native Codex. No keyboard hooks outside this pane."""
 
 import http.client
+import io
 import json
 import os
 import re
@@ -224,15 +225,17 @@ class DocumentConsole(Console):
 
 
 class Viewer:
-    def __init__(self, src, tmp, monitor=None):
+    def __init__(self, src, tmp, monitor=None, *, note=None):
         self.monitor = monitor
-        self.key = src
+        self.note = note
+        self.key = object() if note else src
         self.web = isinstance(src, str)
         self.src = Path(urlsplit(src).hostname or "web") if self.web else src
-        self.directory = not monitor and not self.web and src.is_dir()
-        self.ext = "" if self.web or self.directory or monitor else src.suffix.lower()
+        self.link_base = self.src.parent
+        self.directory = not note and not monitor and not self.web and src.is_dir()
+        self.ext = "" if self.web or self.directory or monitor or note else src.suffix.lower()
         self.tmp = Path(tmp)
-        self.meta = None if self.web or monitor else src.stat()
+        self.meta = None if self.web or monitor or note else src.stat()
         self.browsing = self.directory
         self.tree = content.FileTree(src) if self.directory else None
         self.visual = None
@@ -452,6 +455,12 @@ class Viewer:
         self.notice = self.search = ""
         self.dirty = True
 
+    def release_raster(self):
+        self.viewport.release()
+        if self.ext == ".pdf":
+            self._raster_page = None
+            (self.tmp / "page.ppm").unlink(missing_ok=True)
+
     def picture(self):
         if self.ext == ".pdf":
             if not hasattr(self, "pdf_pages"):
@@ -460,20 +469,17 @@ class Viewer:
                 self.total = self.pdf_pages
             self.page = min(self.page, self.total - 1)
             resolution = 1650 if self.viewport.zoom == 1 else 3300
-            dst = self.tmp / f"page-{self.page}-{resolution}"
-            if not dst.with_suffix(".png").is_file():
-                opts = [
-                    "-f",
-                    str(self.page + 1),
-                    "-l",
-                    str(self.page + 1),
-                    "-scale-to",
-                    str(resolution),
-                    "-singlefile",
-                    "-png",
-                ]
-                run("pdftoppm", *opts, self.src, dst)
-            return dst.with_suffix(".png")
+            # Poppler's default PPM contains the same RGB pixels as PNG.
+            # Keep only the current page, even across zoom and pan operations.
+            dst = self.tmp / "page.ppm"
+            key = self.page, resolution
+            if getattr(self, "_raster_page", None) != key or not dst.is_file():
+                self._raster_page = None
+                number = str(self.page + 1)
+                run("pdftoppm", "-f", number, "-l", number, "-scale-to",
+                    str(resolution), "-singlefile", self.src, dst.with_suffix(""))
+                self._raster_page = key
+            return dst
         if self.paged:
             layout = run(
                 sys.executable,
@@ -530,6 +536,8 @@ class Viewer:
             placement,
             self.viewport.key,
         )
+        if not self.viewport.level:
+            self.viewport.release()
         if key in self.cache:
             self.image_mode, self.total, payload = self.cache[key]
             if self.image_mode == "Kitty":
@@ -543,20 +551,25 @@ class Viewer:
             row, col, cw, ch = placement
             size = min(2400, width*cw), min(2160, height*ch)
         dest = self.tmp / "viewport.png"
+        output = io.BytesIO() if placement else dest
         path = self.viewport.prepare(
-            path, dest, size, self.ext == ".pdf", graphics.sixel and not placement
+            path, output, size, self.ext == ".pdf", graphics.sixel and not placement
         )
         self.image_mode = ""
-        if placement and path == dest:
+        if placement and path is output:
             from yanzi_cli.preview.kitty import frame as kitty_frame
             try:
-                data = kitty_frame(path.read_bytes(), layer.image_id, row, col)
+                data = kitty_frame(output.getvalue(), layer.image_id, row, col)
                 if layer.geometry(self.width, self.height+4) == placement:
                     layer.marker.touch(mode=0o600)
                     layer.visible = True
                     self.image_mode = "Kitty"
             except (OSError,ValueError):
                 pass
+            if not self.image_mode:
+                # Resized during encoding. The fallback encoder needs a path.
+                dest.write_bytes(output.getbuffer())
+                path = dest
         if not self.image_mode and graphics.sixel:
             try:
                 data = graphics_lib.sixel_frame(
@@ -734,6 +747,8 @@ class Viewer:
             title = tr("目录  ") + str(self.tree.current)
         elif self.monitor:
             title = self.monitor.title
+        elif self.note:
+            title = f"✦ {tr('临时')}   {self.note}   ·   {self.ext[1:]}"
         elif self.web:
             title = self.key
         else:
@@ -829,6 +844,9 @@ class Viewer:
         return not REMOTE and bool(DESKTOP or local_ui)
 
     def open(self, ask=False):
+        if self.note:
+            self.notice = "临时卡片没有文件路径"
+            return
         if not self.can_open():
             self.notice = "当前终端不启动外部程序，按 c 复制路径"
             return
@@ -856,6 +874,8 @@ class Viewer:
 
     @property
     def subject(self):
+        if self.note:
+            return None
         return self.tree.current if self.browsing else self.key
 
     def toggle_tree(self):
@@ -883,7 +903,7 @@ class Viewer:
                 if line not in cache:
                     cache[line] = list(
                         targets.link_spans(
-                            line, self.src.parent, self.links, web_only
+                            line, self.link_base, self.links, web_only
                         )
                     )
                 stop = start + targets.offset(line[start:], right - left)
@@ -1071,7 +1091,7 @@ class Viewer:
                     break
             else:
                 line = plain(self.rows[pos])
-            choices = targets.local_click(line, col, self.src.parent, self.links)
+            choices = targets.local_click(line, col, self.link_base, self.links)
             if self.web:
                 choices = [v for v in choices if isinstance(v, str)]
             if len(choices) == 1:
@@ -1244,6 +1264,7 @@ class Tabs:
         if self.index >= 0:
             # Keep the most recent rendered frame, not five large images for every tab.
             prev = self.current
+            prev.release_raster()
             prev.hints = prev.recent_selection = None
             if SIDE_UI and prev.query is not None:
                 prev.query = None
@@ -1262,6 +1283,30 @@ class Tabs:
         self.current.notice = ""
         self.current.was_text = False
         self.current.dirty = True
+
+    def note(self, project, title, body, extension):
+        # Display label only. Never join an agent-supplied title to a real path.
+        label = Path("✦ " + title.replace("/", "∕"))
+        index = next((i for i, v in enumerate(self.items) if v.note == title), None)
+        prev = self.items[index] if index is not None else None
+        folder = prev.tmp if prev else tempfile.mkdtemp(dir=self.temp)
+        view = Viewer(label, folder, note=title)
+        view.tabs, view.ref = self, self.ref
+        view.link_base = project
+        view.ext = "." + extension
+        view.table_mode = view.ext in formats.DELIMITERS
+        view.body = body.replace("\r\n", "\n").replace("\r", "\n")
+        view.source_count = len(view.body.splitlines())
+        if prev is None:
+            index = len(self.items)
+            self.items.append(view)
+        else:
+            self.items[index] = view
+            if self.channel:
+                self.channel.reading.close(prev, index)
+        self.select(index)
+        if self.channel and view not in self.channel.reading.visited:
+            self.channel.reading.select(view)
 
     def add(self, src, activate=True, monitor=None, line=None):
         if CHANNEL and not monitor and isinstance(src, Path):

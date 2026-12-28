@@ -65,10 +65,18 @@ def context(side, tabs, project, selection):
         "tabs": [n[:512] for n in names[-6:]],
         "count": len(names),
     }
-    if not visible or tabs.browser.active or not local(tabs.current):
+    notes = [v.note for v in tabs.items if v.note and v.link_base == project]
+    if notes:
+        result["notes"] = notes
+    if not visible or tabs.browser.active:
         return result
     v = tabs.current
-    result["path"] = str(v.key)
+    if v.note and v.link_base == project:
+        result["note"] = v.note
+    elif local(v):
+        result["path"] = str(v.key)
+    else:
+        return result
     if v.text:
         result["view"] = "table" if v.table_mode else "text"
         if v.rows:
@@ -98,7 +106,7 @@ def context(side, tabs, project, selection):
 
 def apply(side, tabs, request):
     name, args, directory, sid = request
-    if name not in (mcp.PREVIEW, mcp.CONTEXT):
+    if name not in (mcp.PREVIEW, mcp.NOTE, mcp.CONTEXT):
         raise ValueError
     mcp.validate(name, args)
     root = scope.state().parent
@@ -142,9 +150,19 @@ def apply(side, tabs, request):
         tabs.current.query is not None or tabs.current.visual or tabs.current.monitor
     ):
         raise mcp.ToolError("busy")
-    path = mcp.target(project, args)
-    if not tabs.add(path, line=args.get("line")):
-        raise ValueError
+    if name == mcp.NOTE:
+        title = args["title"]
+        if not any(v.note == title for v in tabs.items):
+            books = [tabs, *(book[0] for book in side.books.values())]
+            if sum(bool(v.note) for book in books for v in book.items) >= 8:
+                raise mcp.ToolError("note_limit")
+        tabs.note(project, title, args["content"], args.get("format", "md"))
+        result = {"accepted": True, "note": title}
+    else:
+        path = mcp.target(project, args)
+        if not tabs.add(path, line=args.get("line")):
+            raise ValueError
+        result = {"accepted": True, "path": str(path)}
     v = tabs.current
     if "view" in args:
         v.text = True
@@ -171,7 +189,7 @@ def apply(side, tabs, request):
         )
         side.hidden = False
     v.dirty = True
-    return {"accepted": True, "path": str(path)}
+    return result
 
 
 def receive(side, tabs, data, peer):

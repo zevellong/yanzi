@@ -50,6 +50,7 @@ def test_stdio(tmp_path):
     assert version == "yanzi " + responses[0]["result"]["serverInfo"]["version"]
     assert {x["name"] for x in responses[1]["result"]["tools"]} == {
         mcp.PREVIEW,
+        mcp.NOTE,
         mcp.CONTEXT,
         mcp.WINDOWS,
     }
@@ -206,3 +207,69 @@ def test_new_after_no_daemon_is_not_a_prompt(tmp_path, monkeypatch):
     )
     assert not spec.picker and "--no-daemon" in spec.command
     assert "new" not in spec.command and "resume" not in spec.command
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"title": ""},
+        {"title": "a" * 41},
+        {"title": " "},
+        {"title": "bad\u202e"},
+        {"content": " "},
+        {"content": "bad\x1b[2J"},
+        {"content": "a\x00b"},
+        {"content": "文" * 21846},
+        {"format": "html"},
+        {"format": "svg"},
+        {"format": "../txt"},
+        {"path": "x"},
+        {"format": None},
+    ],
+)
+def test_note_limits(fields):
+    with pytest.raises(mcp.ToolError, match="invalid_arguments"):
+        mcp.validate(mcp.NOTE, {"title": "Review", "content": "ok", **fields})
+
+
+def test_note_links_history_and_search(tmp_path):
+    from yanzi_cli.preview.side_view import Tabs
+    from yanzi_cli.workspace import control, reading
+
+    folder = tmp_path / "private"
+    folder.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    src = project / "src"
+    src.mkdir()
+    path = src / "auth.py"
+    path.write_text("x = 1\n" * 200)
+    (project / "plot.png").touch()
+    tabs = Tabs(folder, {})
+    tabs.channel = SimpleNamespace(reading=reading.Reading())
+    body = "[Original](src/auth.py#L40)\n\n`src/auth.py:142`\n\n[Plot](plot.png)"
+    tabs.note(project, "Design", body, "md")
+    note = tabs.current
+    note.width, note.height = 36, 28
+    note.lines()
+    links = [str(target) for _, _, target, _ in note.visible_links()]
+    assert path.as_uri() + "#L40" in links
+    assert path.as_uri() + "#L142" in links
+    assert str(project / "plot.png") in links
+    for q in ("临时", "note", "Design"):
+        assert control.search_locations([(0, "2", str(note.src))], q)
+    assert not note.subject and not list(folder.rglob("*.*"))
+    history = tabs.channel.reading
+    note.top = 1
+    tabs.add(path)
+    assert history.travel(tabs, False) and tabs.current is note
+    assert history.travel(tabs, True) and tabs.current.src == path
+    assert history.compare(tabs) and tabs.current is note
+    tabs.note(project, "Design", "Name,X\nA,4", "csv")
+    assert len(tabs.items) == 2 and tabs.current.table_mode
+    assert tabs.current.note == "Design" and tabs.current is not note
+    tabs.close(tabs.index)
+    assert not history.reopen(tabs) and list(history.recent) == [path]
+    assert not history.travel(tabs, False)
+    assert history.locations(tabs) == [(0, path)]
+    assert not any(p.is_file() for p in folder.rglob("*"))

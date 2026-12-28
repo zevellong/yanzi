@@ -591,6 +591,10 @@ def dispatch(tabs, action):
             v.notice = "—"
             v.dirty = True
         return
+    if not browser and v.note and action in ("copy.path", "file.open", "file.choose", "file.reload"):
+        v.notice = "临时卡片没有文件路径"
+        v.dirty = True
+        return
     if action == "file.reload" and not browser:
         ok = ch.reading.reload(tabs)
         tabs.current.notice = "" if ok else "无法刷新文件"
@@ -617,7 +621,7 @@ def dispatch(tabs, action):
         if key:
             v.handle(key)
     elif action == "browser.toggle" and isinstance(v.src, Path):
-        ch.browse(tabs, v.src.parent, select=v.src)
+        ch.browse(tabs, v.link_base, select=None if v.note else v.src)
     elif action == "view.text" and v.ext in (".csv", ".tsv"):
         v.toggle_table()
     elif action == "view.text" and v.paged:

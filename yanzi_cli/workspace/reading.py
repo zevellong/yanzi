@@ -11,14 +11,14 @@ from typing import NamedTuple
 
 
 class Position(NamedTuple):
-    path: Path
+    path: Path | object
     page: int
     top: int
     text: bool
 
 
 def position(view):
-    if view.monitor or view.browsing or not isinstance(view.key, Path):
+    if view.monitor or view.browsing or not (isinstance(view.key, Path) or getattr(view, "note", None)):
         return None
     return Position(view.key, view.page, view.top, view.text)
 
@@ -33,6 +33,17 @@ def restore(view, pos):
     view.search = view.notice = ""
     view.was_text = False
     view.dirty = True
+
+
+def revisit(tabs, key):
+    if isinstance(key, Path):
+        return available(key) and tabs.add(key)
+    # Opaque identities only work while the exact temporary card remains open.
+    for i, view in enumerate(tabs.items):
+        if view.key is key:
+            tabs.select(i)
+            return True
+    return False
 
 
 def available(path):
@@ -75,7 +86,7 @@ class Reading:
         try:
             while past:
                 dest = past.pop()
-                if dest != source and available(dest.path) and tabs.add(dest.path):
+                if dest != source and revisit(tabs, dest.path):
                     future.append(source)
                     self.previous = source
                     restore(tabs.current, dest)
@@ -95,13 +106,13 @@ class Reading:
         if view in self.visited:
             self.visited.remove(view)
         self.visited.insert(0, view)
-        if pos := position(view):
+        if (pos := position(view)) and isinstance(pos.path, Path):
             self.visit(pos.path)
 
     def close(self, view, index):
         if view in self.visited:
             self.visited.remove(view)
-        if pos := position(view):
+        if (pos := position(view)) and isinstance(pos.path, Path):
             self.closed.append((pos, index))
 
     def compare(self, tabs):
@@ -128,10 +139,10 @@ class Reading:
 
     def jump(self, tabs, key):
         dest = self.previous if key == chr(96) else self.marks.get(key)
-        if not dest or not available(dest.path):
+        if not dest:
             return False
         source = position(tabs.current)
-        if not tabs.add(dest.path):
+        if not revisit(tabs, dest.path):
             return False
         if source and source != dest:
             self.previous = source
@@ -142,7 +153,7 @@ class Reading:
     def refresh_changed(self, tabs, *, explicit=False):
         """Refresh a cached text preview without interrupting a gesture or a search."""
         view = tabs.current
-        if (not position(view) or not view.text or view.paged or view.hints
+        if (not isinstance(view.key, Path) or not position(view) or not view.text or view.paged or view.hints
                 or view.query is not None or getattr(tabs.channel, "text_press", None)
                 or (view.visual and not (explicit and view.visual.dragged))):
             return
@@ -160,7 +171,7 @@ class Reading:
     def reload(self, tabs):
         old = tabs.current
         pos = position(old)
-        if not pos or not available(pos.path):
+        if not pos or not isinstance(pos.path, Path) or not available(pos.path):
             return False
         # Rebuild in a fresh cache so PDF pages and HTML rasters cannot go stale.
         try:

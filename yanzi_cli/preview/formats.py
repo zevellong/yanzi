@@ -9,6 +9,7 @@ from rich.cells import cell_len
 from rich.text import Text
 
 LEXERS = {
+    ".diff": "diff",
     ".py": "python",
     ".pyi": "python",
     ".js": "javascript",

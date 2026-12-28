@@ -13,6 +13,8 @@ STATUS = {
 
 
 EN = {
+    "临时": "Temp",
+    "临时卡片没有文件路径": "Temporary notes have no file path",
     "仅监听 127.0.0.1，默认 7681。--port 0 自动选端口。": "Loopback only (127.0.0.1), default port 7681. Use --port 0 for a free port.",
     "本地自动打开浏览器。--no-open 或 SSH 会打印登录方式。": "The browser opens automatically. SSH or --no-open prints login instructions.",
     "SSH 跳板机或端口映射可用 --ssh-target 指定别名。": "Use --ssh-target with an SSH alias for jump hosts or forwarded ports.",
