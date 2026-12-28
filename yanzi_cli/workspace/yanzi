@@ -1,0 +1,108 @@
+#!/usr/bin/python3 -I
+"""Run a private, attached tmux and wait for it. No terminal or keystroke proxy."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+lab = Path(__file__).resolve().parent
+args = sys.argv[1:]
+if args[:1] == ["mcp"]:
+    from yanzi_cli.mcp import main
+    sys.exit(main(args[1:]))
+if args in (["--version"], ["-v"]):
+    from yanzi_cli import version
+    print(f"yanzi {version()}")
+    sys.exit(0)
+from yanzi_cli.workspace import settings as prefs
+from yanzi_cli.workspace.i18n import translator
+
+opts = prefs.load()
+lang = prefs.language(opts)
+tr = translator(lang)
+if args in (["--help"], ["-h"], ["help"]):
+    from yanzi_cli.workspace.cli import help_text
+    print(help_text(lang))
+    sys.exit(0)
+if args[:1] == ["doctor"]:
+    from yanzi_cli.doctor import diagnose
+    sys.exit(diagnose(args[1:], lang))
+if args[:1] == ["--web"]:
+    from yanzi_cli.workspace.serve import serve
+    os.environ["YANZI_LANG"] = lang
+    sys.exit(serve(args[1:]))
+if args in (["settings"], ["keys"]):
+    prefs.edit(direct=args == ["keys"])
+    sys.exit(0)
+if args and args[0] not in ("--codex", "--claude", "--agy"):
+    from yanzi_cli.workspace.cli import validate
+    if error := validate(args, lang):
+        print("yanzi: " + error, file=sys.stderr)
+        sys.exit(2)
+from yanzi_cli.agents import AGENTS
+from yanzi_cli.workspace import sessions
+
+host = "codex"
+cwd = caption = ""
+interactive = os.isatty(0) and os.isatty(1)
+if args in ([], ["agents"]) and interactive:
+    if os.environ.get("TMUX"):
+        sys.exit(tr("请在 tmux 外的新终端标签页运行 yanzi，或按 Ctrl+B 再按 d 脱离默认 tmux 会话。",
+                    "Run yanzi in a new terminal tab outside tmux, or detach with Ctrl+B then d (default tmux keys)."))
+    from yanzi_cli.workspace import hub
+    chosen = sessions.choose(opts, prefs, workspaces=hub.discover())
+    if isinstance(chosen, hub.Workspace):
+        try:
+            sys.exit(hub.attach(chosen.root))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            sys.exit(tr("工作区已连接或不可用", "Workspace already attached or unavailable"))
+    if not chosen:
+        sys.exit(0)
+    host, args, cwd, caption = chosen
+    tr = translator(prefs.language(opts))
+elif args == ["new"]:
+    host = sessions.preferred(opts)
+    args = sessions.arguments(host, None)
+elif args and args[0] in ("--codex", "--claude", "--agy"):
+    host = args.pop(0)[2:]
+    if host == "codex" and args in (["--help"], ["-h"], ["--version"], ["-V"]):
+        program = shutil.which("codex")
+        if program:
+            os.execv(program, [program, *args])
+if host != "codex":
+    program = shutil.which(host)
+    adapter = AGENTS[host]
+    native = adapter.normalize(args)
+    if not program or not os.access(program, os.X_OK):
+        sys.exit("Missing " + (program or host))
+    # Print mode and utility commands must preserve the caller's stdin and stdout.
+    if not interactive or adapter.direct(native):
+        os.execv(program, [program, *native])
+if os.environ.get("TMUX"):
+    sys.exit(tr("请在 tmux 外的新终端标签页运行 yanzi，或按 Ctrl+B 再按 d 脱离默认 tmux 会话。",
+                    "Run yanzi in a new terminal tab outside tmux, or detach with Ctrl+B then d (default tmux keys)."))
+if not interactive:
+    sys.exit("Interactive terminal required.")
+if cwd:
+    try:
+        os.chdir(cwd)
+        os.environ["PWD"] = os.getcwd()
+    except OSError as exc:
+        sys.exit(f"yanzi: {exc}")
+if not shutil.which("tmux"):
+    sys.exit(tr("找不到 tmux，请运行 yanzi doctor", "tmux not found · run yanzi doctor"))
+from yanzi_cli.workspace import hub, launch
+
+try:
+    spec = launch.build(host, args, opts, os.getcwd(), caption)
+    code = hub.start(spec, opts)
+except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    if isinstance(exc, subprocess.SubprocessError):
+        sys.exit(tr("yanzi · 无法启动工作区，请运行 yanzi doctor", "yanzi · Could not start workspace. Run yanzi doctor."))
+    sys.exit("yanzi: " + str(exc))
+sys.exit(code)

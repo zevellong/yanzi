@@ -5,13 +5,17 @@
 <p align="center"><strong>Enhanced previews for AI agent CLIs</strong><br>
 Use Vim motions and Vimium-style link hints to read answers, follow links and preview files in your terminal.</p>
 
-<p align="center"><a href="#features">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#reading-and-previewing">Reading and previewing</a> · <a href="docs/settings-reference.en.md">Settings and keys</a> · <a href="#faq">FAQ</a></p>
+<p align="center"><a href="#features">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#reading-and-previewing">Reading and previewing</a> · <a href="#work-with-multiple-agents">Multiple agents</a> · <a href="#preview-tools">Preview tools</a> · <a href="docs/settings-reference.en.md">Settings and keys</a> · <a href="#faq">FAQ</a></p>
 
-Ask a question in Codex, Claude Code or agy as usual. Press <kbd>F6</kbd> to enter Preview and compare a chart on the right with the explanation on the left. Press <kbd>i</kbd> to pick up your draft where you left off.
+Use Codex, Claude Code or agy as usual. To check a reply, press <kbd>F6</kbd> for Preview and <kbd>f</kbd> to follow a link. Press <kbd>i</kbd> to pick up your draft where you left off.
 
-![Codex shows five letter hints in Konsole, with a wind and solar chart open in the right pane](docs/images/en-hints.png)
+![Follow a link to line 142, check a CSV, switch agents and return to the original draft](docs/images/en-demo.gif)
 
-*Captured in Konsole using a fictional project and offline sample data. Here `f` has already been pressed. Type `s` to open “Web report”. Labels depend on what's on screen.*
+*Recorded in Konsole over 13 seconds using a sample project, offline data and simulated background agents.*
+
+- **Check files over SSH.** Read charts, PDFs, tables and specific lines of code beside the answer without downloading them first.
+- **Keep several projects running.** Mix agents in one workspace, reconnect after a dropped connection and spot pending Codex approvals or questions in the footer.
+- **Find your place in a long reply.** Follow links with `f` and find recent charts with `T`. In Codex, browse answers with `a` and copy the complete original Markdown with `y`.
 
 ## Features
 
@@ -19,7 +23,7 @@ Ask a question in Codex, Claude Code or agy as usual. Press <kbd>F6</kbd> to ent
 - **In-terminal previews** put images, documents and tables alongside the answer.
 - **Vomnibar-style search** covers open tabs and recent files and directories in the current window.
 - **Keyboard and mouse support** lets you work entirely from the keyboard or use the mouse whenever you like.
-- **A unified session picker** brings Codex, Claude Code and agy sessions together in one place.
+- **A unified session picker** lets you run Codex, Claude Code and agy in one workspace with independent Side previews.
 
 ## Quick start
 
@@ -31,8 +35,11 @@ On Linux, start with [uv](https://docs.astral.sh/uv/), Git, tmux and one agent C
 
 ```sh
 uv tool install git+https://github.com/zevellong/yanzi.git
+yanzi doctor
 yanzi
 ```
+
+`yanzi doctor` checks tmux, agent CLIs, session indexes and optional viewers locally. Use `yanzi doctor --json` for scripts. The interface follows your locale by default. Choose Chinese or English in `yanzi settings`.
 
 The installer handles Python dependencies. Yanzi finds `codex`, `claude` and `agy` on your `PATH`. Install only the CLI you use. If the shell cannot find `yanzi`, run `uv tool update-shell` and reopen your terminal.
 
@@ -52,6 +59,8 @@ The installer handles Python dependencies. Yanzi finds `codex`, `claude` and `ag
 ![The session picker with agent tabs, recent sessions, projects and timestamps](docs/images/en-sessions.png)
 
 - Use `←` / `→` or `h` / `l` for agents and `↑` / `↓` or `k` / `j` for sessions. You can also click a tab, scroll and click a session.
+- Press `s` to open settings and return to the picker after saving. Gold marks approval or input requests, cyan marks active turns, red marks failures and gray marks completed turns.
+- The Codex **Last turn** column refreshes visible rows every two seconds without reordering them. It reads local paginated history. Missing records show **Unknown**. Approval and input requests appear only when Codex records them.
 - Press `Enter` to resume in the original project or `n` to start here. Use `/` to filter by title, path or ID, `Esc` to cancel a search, `r` to refresh and `q` to quit.
 - The picker remembers the last agent you launched. Browsing and quitting leaves it unchanged. To pin a default, run `yanzi settings`, choose **General → Default agent** and press `s`.
 
@@ -61,20 +70,37 @@ The installer handles Python dependencies. Yanzi finds `codex`, `claude` and `ag
 | Start here with the default agent | `yanzi new` |
 | Resume a specific Codex session | `yanzi resume THREAD_ID` |
 | Open native Codex resume or Command Center | `yanzi --codex` or `yanzi --codex agents` |
-| Start or resume Claude Code directly | `yanzi --claude` or `yanzi --claude --resume` |
+| Start or resume Claude Code directly | `yanzi --claude`, `yanzi --claude new` or `yanzi --claude --resume` |
 | Open agy Agent View or start a session | `yanzi --agy` or `yanzi --agy new` |
-| Run a new Codex session only while attached | `yanzi --no-daemon new` |
+| Start Codex without its shared daemon | `yanzi --no-daemon new` |
 | Change preferences or shortcuts | `yanzi settings` or `yanzi keys` |
 
-The default UI language is Simplified Chinese. For English, run `yanzi settings`, change **语言 / Language** to English and press `s`.
+Common flags such as `yanzi --yolo` still work directly. Unknown flags stop before daemon startup. Use `yanzi --codex ...` for other native Codex options.
 
 ### 3. Try a preview
 
 Run `yanzi new` in a project directory. When the composer appears, press `F6` → `t`, select a Markdown file or an image and press `Enter`. Press `i` to return to the prompt.
 
+## Work with multiple agents
+
+Press `F6` for Preview, then `A` for Agent windows. Press `n` to open the session picker. You can run agy alongside two Codex windows and Claude Code. Each window keeps its own draft, Side tabs, directory, reading position and selection.
+
+| Where | Actions |
+| --- | --- |
+| Preview | `<` / `>` cycle through agent windows, `H` / `L` switch Side tabs, `i` returns to input |
+| Agent windows | `1`–`9` jump by window number, `/` filters the list, `j` / `k` or arrow keys select, `Enter` or a click switches windows, `Esc` goes back |
+| Agent windows | `x` closes the selected window, `d` detaches the workspace, `Q` closes all windows. Confirm closing with `y` |
+| Session picker | Left / right choose the agent. Up / down and Enter resume a session. Press `n` to start in the originating window’s directory |
+
+A footer badge like `[2/4 · ⚠1]` means you are in window 2 of 4 and one other window needs approval or input. Only verified local Codex turn records contribute to this count. Claude Code and agy show as open. Side chats and subagents do not count as windows.
+
+![Four agent windows with one pending Codex approval highlighted in amber](docs/images/en-manager.png)
+
 ## Reading and previewing
 
-**Type as usual in the Codex composer.** `/status` runs a command and `f` types a letter. `F6` switches between Insert and Preview. These are the defaults in Preview. Press `?` to find an action.
+**Check the footer before pressing a key.** Amber text on a dark background marks `INSERT`. In `PREVIEW`, the focused Output or Side uses the theme highlight. In a split, the active border changes from amber to cyan even when hints are hidden.
+
+**Type as usual in your agent CLI.** In Codex, `/status` runs a command and `f` types a letter. `F6` switches between Insert and Preview. These are the defaults in Preview. Press `?` to find an action.
 
 | Task | Keys |
 | --- | --- |
@@ -86,11 +112,13 @@ Run `yanzi new` in a project directory. When the composer appears, press `F6` �
 | Search tabs and recent paths (Vomnibar) | Press `T` and type a query, use `↑` / `↓` to select, `Enter` to open or `Esc` to cancel |
 | Select text | `v` selects characters, `V` selects lines, `o` swaps ends, `y` copies, `gv` restores the selection |
 | Compare files | `H` / `L` move between tabs, `^` returns to the last tab |
-| Manage previews | `F` toggles fullscreen, `x` closes a tab, `X` reopens a file, `q` hides Side, `Q` quits the workspace |
+| Manage previews | `F` toggles fullscreen, `x` closes a tab, `X` reopens a file, `q` hides Side, `Q` quits a single window or opens the exit menu |
 | Browse files | `t` opens the browser, `h` goes up, `l` enters, `.` toggles hidden files, `r` refreshes |
 | Use a desktop app | In Side, `c` copies the path, `o` opens the default app, `O` lets you choose one |
 
-**Press `Esc` to back out.** In Preview, it cancels the current action first, then leaves fullscreen or returns to Output. Press `i` or `F6` to type again. In the composer, Codex handles `Esc` and may interrupt a running turn.
+**Press `Esc` to back out.** In Preview, it cancels the current action first, then leaves fullscreen or returns to Output. Press `i` or `F6` to type again. In the composer, your CLI handles `Esc` and may interrupt a running turn.
+
+**Keep reading in Side while Codex works.** If you enter Preview at the bottom and Yanzi can confirm completion from local Codex history, Output refreshes without taking focus. Scrolling up, searching or selecting text keeps your place. Press `G` in Output to catch up or `i` to return to the composer. In the composer, click `New activity` or press `Ctrl+End` to jump to the bottom.
 
 ### Find a chart you just viewed
 
@@ -106,7 +134,7 @@ In Output, press `a` for the last completed answer. Press `a` again for the list
 - **Reuse a question.** Press `e` to edit a copy or `i` to start a draft. `Ctrl+J` inserts a newline. `Enter` puts the draft in an empty Codex composer for you to review and send.
 - **Keep your place.** Press `q` to return to your original position. `J` jumps to the selected passage in Output if it can be matched uniquely.
 
-On a Linux desktop, press `o` in Output to read the latest completed answer in Typora, or `O` to pick another app. The Markdown copy lives under `/tmp`. Save it elsewhere to keep it.
+On a Linux desktop, press `o` in Output to read the latest completed answer in your default Markdown app, or `O` to pick another app. The Markdown copy lives under `/tmp`. Save it elsewhere to keep it.
 
 History needs an identifiable Codex session on the machine running Yanzi. Over SSH, that means the server.
 
@@ -114,28 +142,58 @@ History needs an identifiable Codex session on the machine running Yanzi. Over S
 
 Click Output, Side or the composer to move focus. The wheel scrolls the pane under the pointer, so you can page through a report while keeping keyboard focus on the answer. Drag to select text or use `v` and `V` for precise selections.
 
+With the default Codex keys, `/btw` and `/side` temporarily hide the file preview. Click a linked image or file path in the chat to switch back to the preview with your tabs intact. To return to the chat from the composer, press `Ctrl+X`, release it, then press `s`.
+
 In Side, releasing a mouse drag requests a copy. For a selection made with `v` or `V`, press `y` to copy. Over SSH, Yanzi can confirm only that tmux saved the selection. If you cannot paste locally in Tabby, press `F` to expand Side, hold `Shift` while dragging and use the terminal’s Copy command.
 
 Side refreshes the visible text file when idle. It pauses while you select text or type a search. You can also clear the selection and press `r` to reload manually.
 
-For multi-page PDF and static HTML previews, `Space` goes forward and `Shift+Space` goes back in both split and fullscreen views. If your terminal sends the same code for both keys, use `←` / `→`. Press `p` to switch between page layout and searchable text.
+For multi-page PDF and static HTML previews, `Space` goes forward and `Shift+Space` goes back in both split and fullscreen views. At fit size, you can also use `←` / `→`. Press `p` to switch between page layout and searchable text.
+
+**Read the small print.** In images, PDFs and HTML layouts, use `+` / `-` to zoom. Pan with `h j k l` or the arrows, then press `0` or `Esc` to fit the page. Yanzi trims white PDF margins by default. Press `M` to compare the original page. Space still turns pages while zoomed in.
+
+![Line 142 highlighted in forecast.py beside the original answer](docs/images/en-code.png)
+
+<details>
+<summary>See the CSV from this answer and a chart preview</summary>
+
+![Aligned station data and visible column count in Side](docs/images/en-table.png)
+
+![Vimium-style link hints beside a chart](docs/images/en-hints.png)
+
+</details>
 
 ## Preview tools
 
 | File | How to view it |
 | --- | --- |
-| PNG, JPEG, WebP and other images | Chafa with Sixel for graphics. Chafa or Pillow can fall back to character cells |
+| PNG, JPEG, WebP and other images | Local Konsole 26.12.0 and newer prefer Kitty graphics. Other environments keep using Chafa Sixel or character previews |
 | PDF | Install Poppler's `pdfinfo`, `pdftoppm` and `pdftotext` for pages and extracted text |
-| Local HTML | PySide6 with Qt WebEngine and Qt PDF for static layout. Scripts and external resources are restricted. Use a browser for interactive pages |
-| Markdown, source, JSON, CSV, TSV | Read, search and follow recognized local paths. Large previews are truncated |
+| Local HTML | PySide6 with Qt WebEngine and Qt PDF for static layout sized to the pane. Scripts and external resources are restricted. Use a browser for interactive pages |
+| Markdown and text | Read, search and follow local links. Large text previews show the first 160,000 bytes |
+| Source and config files | Common formats get syntax colors and line numbers in panes at least 36 columns wide. Click `auth.py:142` or use `f` on `auth.py#L142` to see line numbers and a highlighted target. Long or minified files fall back to plain text |
+| CSV and TSV | Preview up to 500 records including the header. A count of `3/6` means three of six columns are visible. Press `F` for fullscreen. Press `p` for raw text. Line links open the raw view |
 | Directories, ZIP | Browse directories or list archive entries |
 | DOCX, PPTX and other desktop formats | Use `o` or `O` to open in a desktop app |
+
+The Kitty terminal is optional. SSH and web clients do not select Kitty graphics automatically. On a compatible client, try `YANZI_IMAGE=kitty yanzi`. Use `YANZI_IMAGE=sixel yanzi` or `YANZI_IMAGE=symbols yanzi` to override it.
+
+To have an agent show a report at a specific page while you keep typing, see [optional MCP tools and display rules](docs/settings-reference.en.md#mcp).
 
 ## FAQ
 
 **Will my task keep running if I close the terminal?**
 
-By default, Yanzi connects to the shared Codex daemon. It cleans up its private tmux on exit. Work can continue while the daemon stays healthy. Run `yanzi` and select the session to reconnect. For a new task that stops on close, run `yanzi --no-daemon new` or turn off **Continue in background**.
+| Situation | Terminal closes or SSH drops | `Q` in Preview | Exit inside the agent |
+| --- | --- | --- | --- |
+| One regular window | Workspace closes. Codex daemon jobs may continue | Exit immediately | Close workspace |
+| One nonpersistent Codex window with `--no-daemon` | Foreground work may stop | Exit immediately | Close workspace |
+| Two or more windows | Workspace stays running | Enter or `d` detaches, `x` closes current, `Q` closes all | Close this window only |
+| One persistent window | Workspace stays running | Exit immediately | Close workspace |
+
+Press `F6` → `A` → `d` to keep a single window running. Persistence also survives a return to one window. `--no-daemon` controls only the Codex daemon connection. Closing windows from the multi-window menu requires `y` and may stop foreground work. Session history is preserved.
+
+Run `yanzi` as the same user on the same host and select the running workspace at the top. Only one client can attach at a time. Use `yanzi doctor` to list workspaces and `yanzi doctor --clean` to remove verified stale workspaces.
 
 **How do I open web links on my own computer over SSH?**
 

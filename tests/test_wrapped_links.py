@@ -8,7 +8,7 @@ from pathlib import Path
 from rich.cells import cell_len
 
 LIB = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "preview/side-view.py")
+    str(Path(__file__).resolve().parents[1] / "yanzi_cli/preview/side_view.py")
 )
 
 

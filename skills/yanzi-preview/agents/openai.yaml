@@ -1,0 +1,4 @@
+interface:
+  display_name: "Yanzi Preview"
+  short_description: "Show final files and inspect the current Side view"
+  default_prompt: "Use $yanzi-preview to show the final chart beside your answer."

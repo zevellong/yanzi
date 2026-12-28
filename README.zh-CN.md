@@ -5,13 +5,17 @@
 <p align="center"><strong>一款为 AI Agent CLI 设计的预览增强工具</strong><br>
 用 Vim 的移动键和 Vimium 的链接提示，在终端里阅读回答、跳转链接、预览文件。</p>
 
-<p align="center"><a href="#核心特性">核心特性</a> · <a href="#快速开始">快速开始</a> · <a href="#阅读与预览">阅读与预览</a> · <a href="docs/settings-reference.md">设置与键位</a> · <a href="#常见问题">常见问题</a></p>
+<p align="center"><a href="#核心特性">核心特性</a> · <a href="#快速开始">快速开始</a> · <a href="#阅读与预览">阅读与预览</a> · <a href="#同时使用多个-agent">多个 Agent</a> · <a href="#预览工具">预览工具</a> · <a href="docs/settings-reference.md">设置与键位</a> · <a href="#常见问题">常见问题</a></p>
 
-照常在 Codex、Claude Code 或 agy 里提问。想对照回答看图时，按 <kbd>F6</kbd> 进入预览，左边读解释，右边看图。看完按 <kbd>i</kbd> 回到输入框，接着写刚才的草稿。
+在 Codex、Claude Code 或 agy 里照常提问。想核对回答时，按 <kbd>F6</kbd> 进入预览，按 <kbd>f</kbd> 选择链接。看完按 <kbd>i</kbd> 回到刚才的草稿。
 
-![在 Konsole 中，左边的 Codex 回答标出了五个链接，右边的 Side 正在预览风电和光伏曲线](docs/images/zh-hints.png)
+![从回答跳到第 142 行，对照 CSV，切换 Agent 后回到原来的输入草稿](docs/images/zh-demo.gif)
 
-*截图来自 Konsole，使用虚构项目和离线示例数据。图中已按下 `f`，接着按 `s` 就能看「网页报告」。字母随屏幕内容变化。*
+*在 Konsole 中录制的 13 秒演示。项目、数据和其他 Agent 窗口使用离线示例。*
+
+- **在 SSH 里核对文件。** 在回答旁查看图片、PDF、表格和代码行，无需先下载到本机。
+- **同时跟进几个项目。** 在一个工作区混用多个 Agent，断线后可接回。底栏会提醒其他 Codex 窗口有待审批或待输入的任务。
+- **找回长回答里的内容。** 用 `f` 跳链接、`T` 找回看过的图。在 Codex 里还可以用 `a` 翻问答、`y` 复制整篇原始 Markdown。
 
 ## 核心特性
 
@@ -19,7 +23,7 @@
 - **终端内预览**，在回答旁直接查看图片、文档和表格。
 - **Vomnibar 式全局搜索**，在一个搜索框里查找当前窗口的预览标签和最近访问的文件与目录。
 - **纯键盘与键鼠协作**，可以全程用键盘操作，也可以随时搭配鼠标。
-- **统一会话入口**，在同一界面管理 Codex、Claude Code 和 agy 的会话。
+- **统一会话入口**，同一个工作区可以同时运行 Codex、Claude Code 和 agy，每个窗口都有自己的 Side。
 
 ## 快速开始
 
@@ -31,8 +35,11 @@ Yanzi 在同一页列出 Codex、Claude Code 和 agy 的会话。选中后才在
 
 ```sh
 uv tool install git+https://github.com/zevellong/yanzi.git
+yanzi doctor
 yanzi
 ```
+
+`yanzi doctor` 在本机检查 tmux、Agent CLI、会话索引和可选预览工具。脚本可用 `yanzi doctor --json`。界面默认跟随系统语言，也可在 `yanzi settings` 里指定中文或英语。
 
 Yanzi 自动安装 Python 依赖，从 `PATH` 查找 `codex`、`claude` 或 `agy`。只需安装你要用的 CLI。若提示找不到 `yanzi`，运行 `uv tool update-shell` 后重开终端。
 
@@ -52,6 +59,8 @@ Yanzi 自动安装 Python 依赖，从 `PATH` 查找 `codex`、`claude` 或 `agy
 ![统一会话入口，顶部切换 Agent，下方按最近活动显示会话和项目](docs/images/zh-sessions.png)
 
 - `←` / `→` 或 `h` / `l` 切换 Agent，`↑` / `↓` 或 `k` / `j` 选择会话。也能点标签、滚轮选行、单击会话打开。
+- 按 `s` 打开设置，保存后自动返回。金色表示等待审批或输入，青色表示进行中，红色表示失败，灰色表示已完成。
+- Codex 的「最近一轮」每两秒刷新可见行，浏览时不会重新排序。状态来自本地分页历史，缺少记录时显示「未知」。等待审批或输入需要 Codex 明确记录。
 - `Enter` 在原项目目录继续，`n` 在当前目录新建。用 `/` 搜索标题、目录或 ID，`Esc` 取消搜索，`r` 刷新，`q` 退出。
 - 默认记住上一次启动的 Agent。只浏览列表再退出不会改变默认项。要固定 Agent，运行 `yanzi settings`，在「常规 → 默认 Agent」里选择并按 `s` 保存。
 
@@ -61,18 +70,37 @@ Yanzi 自动安装 Python 依赖，从 `PATH` 查找 `codex`、`claude` 或 `agy
 | 用默认 Agent 在当前目录新建 | `yanzi new` |
 | 直接回到指定 Codex 会话 | `yanzi resume 会话ID` |
 | 原生 Codex 列表或 Command Center | `yanzi --codex` 或 `yanzi --codex agents` |
-| 直接进入原生 Claude Code | `yanzi --claude` 或 `yanzi --claude --resume` |
+| 新建或恢复 Claude Code 会话 | `yanzi --claude`、`yanzi --claude new` 或 `yanzi --claude --resume` |
 | 直接进入 agy Agent View 或新建 | `yanzi --agy` 或 `yanzi --agy new` |
-| 只在当前终端运行新 Codex 会话 | `yanzi --no-daemon new` |
+| 新建不连接共享后台的 Codex 会话 | `yanzi --no-daemon new` |
 | 调整偏好或快捷键 | `yanzi settings` 或 `yanzi keys` |
+
+常用参数如 `yanzi --yolo` 仍可直接使用。遇到未识别的选项，Yanzi 会在启动后台前提示。用 `yanzi --codex ...` 直接传递其他 Codex 参数。
 
 ### 3. 试一次预览
 
 在有文件的项目目录里运行 `yanzi new`。进入输入框后按 `F6` → `t`，选一个 Markdown 文件或一张图片，按 `Enter` 打开。按 `i` 回到输入框。
 
+## 同时使用多个 Agent
+
+按 `F6` 进入预览，再按大写 `A` 打开窗口管理器。按 `n` 调出会话选择器。例如，先开一个 agy，再选 Codex 恢复一个项目，接着新建另一个 Codex。每个窗口单独保留输入草稿、文件标签、目录、阅读位置和选区。
+
+| 在哪里 | 操作 |
+| --- | --- |
+| 普通预览 | `<` / `>` 循环切换已打开的 Agent，`H` / `L` 切换当前 Side 标签，`i` 回到输入框 |
+| 窗口管理器 | `1`–`9` 按编号切窗，`/` 搜索，`j` / `k` 或上下键选择，`Enter` 或单击切换，`Esc` 返回 |
+| 窗口管理器 | `x` 关闭选中窗口，`d` 离开并保留全部窗口，`Q` 关闭全部。关闭前按 `y` 确认 |
+| 会话选择器 | 左右选择 Agent，上下选择已有会话，回车继续，`n` 在发起窗口的目录新建 |
+
+底栏的 `[2/4 · ⚠1]` 表示当前是第 2 个窗口，共 4 个，其他窗口中有 1 个在等待审批或输入。仅统计能从本地 Codex 记录确认的状态。Claude Code 和 agy 显示窗口是否打开。子代理和侧聊不占窗口编号。
+
+![管理器列出四个窗口，金色表示另一个 Codex 正在等待审批](docs/images/zh-manager.png)
+
 ## 阅读与预览
 
-**输入时照常使用 Codex。** `/status` 仍是命令，`f` 可以直接打字。`F6` 在输入和预览之间切换。以下是普通预览的默认键位，随时按 `?` 查找操作。
+**按键前看一眼底栏。** 深底金字的 `INSERT` 表示可以打字。`PREVIEW` 用主题色高亮当前的输出区或 Side。分屏时，活动边框也会从金色变为青色，隐藏快捷键提示后仍能辨认。
+
+**输入时照常使用原生 CLI。** 例如在 Codex 里，`/status` 仍是命令，`f` 仍是普通字符。`F6` 在输入和预览之间切换。以下是普通预览的默认键位，随时按 `?` 查找操作。
 
 | 任务 | 按键 |
 | --- | --- |
@@ -84,11 +112,13 @@ Yanzi 自动安装 Python 依赖，从 `PATH` 查找 `codex`、`claude` 或 `agy
 | 搜索标签和最近访问（Vomnibar） | `T` 后输入关键词，`↑` / `↓` 选择，`Enter` 打开，`Esc` 取消 |
 | 选中文字 | `v` 按字符选，`V` 按行选，`o` 换端点，`y` 复制，`gv` 恢复选区 |
 | 对照文件 | `H` / `L` 切换相邻标签，`^` 回上个标签 |
-| 管理预览 | `F` 切换全屏，`x` 关闭当前标签，`X` 恢复关闭的文件，`q` 收起 Side，`Q` 退出工作区 |
+| 管理预览 | `F` 切换全屏，`x` 关闭当前标签，`X` 恢复关闭的文件，`q` 收起 Side，`Q` 单窗退出、多窗打开退出菜单 |
 | 浏览目录 | `t` 打开目录，`h` 返回上级，`l` 进入，`.` 显示隐藏文件，`r` 刷新 |
 | 用桌面程序查看 | 在 Side 按 `c` 复制路径，`o` 用默认应用打开，`O` 选择应用 |
 
-**按错了就按 `Esc`。** 预览里先取消当前操作，再退出全屏或退回输出。要继续输入，按 `i` 或 `F6`。回到输入框后 `Esc` 由 Codex 处理，可能中断正在运行的任务。
+**按错了就按 `Esc`。** 预览里先取消当前操作，再退出全屏或退回输出。要继续输入，按 `i` 或 `F6`。回到输入框后 `Esc` 由原生 CLI 处理，可能中断正在运行的任务。
+
+**等回答时可以继续看 Side。** 如果你从底部进入预览，且 Yanzi 能从本机 Codex 历史确认本轮完成，输出会自动刷新，焦点留在原处。上翻、搜索或选中文字时会保留阅读位置。在输出区按 `G` 查看最新内容，按 `i` 返回输入框。输入时看到 `New activity`，单击提示或按 `Ctrl+End` 即可回到底部。
 
 ### 找回刚才看过的图
 
@@ -104,7 +134,7 @@ Yanzi 自动安装 Python 依赖，从 `PATH` 查找 `codex`、`claude` 或 `agy
 - **改一改再问**。在详情里按 `e` 复用提问，或按 `i` 写新草稿。`Ctrl+J` 换行，`Enter` 把草稿带回空的 Codex 输入框，由你确认发送。
 - **回到阅读位置**。`q` 返回原处。`J` 尝试在原输出中定位当前内容，只有能唯一匹配时才跳转。
 
-在 Linux 桌面上想用大窗口读长文，回到输出区按 `o`，用 Typora 打开最近完成的回答。按 `O` 可选择其他应用。Markdown 副本放在 `/tmp`，需要保留时请另存。
+在 Linux 桌面上想用大窗口读长文，回到输出区按 `o`，用系统默认的 Markdown 应用打开最近完成的回答。按 `O` 可选择其他应用。Markdown 副本放在 `/tmp`，需要保留时请另存。
 
 问答历史依赖本机能识别的 Codex 会话记录。用 SSH 时，这里的「本机」指运行 yanzi 的主机。
 
@@ -112,28 +142,58 @@ Yanzi 自动安装 Python 依赖，从 `PATH` 查找 `codex`、`claude` 或 `agy
 
 点正文、Side 或输入框切换焦点。滚轮作用于指针下的区域，可以一边在左边读，一边翻右边的报告。拖动选择文字，想精确调整选区再用 `v` 或 `V`。
 
+在 Codex 默认键位下，`/btw` 和 `/side` 会暂时收起文件预览。单击侧聊里的图片链接或文件路径，右侧会切回预览并保留原有标签。想继续侧聊，回到输入区按 `Ctrl+X`，松开后按 `s`。
+
 在 Side 里拖选正文，松开鼠标就会请求复制。用 `v` 或 `V` 选好后按 `y` 复制。通过 SSH 连接时，远端只能确认选区已写入 tmux。如果本机粘贴不出文字，在 Tabby 里先按 `F` 放大 Side，再按住 `Shift` 拖选，用终端的复制命令复制。
 
 Side 会在空闲时刷新当前文本文件。选取文字或输入搜索词时会暂停刷新。也可以退出选区后按 `r` 手动刷新。
 
-看多页 PDF 或静态 HTML 时，分屏和全屏都能按 `Space` 翻到下一页，`Shift+Space` 回上一页。终端分不清两者时用 `←` / `→`。按 `p` 切换版面和正文，方便搜索、复制。
+看多页 PDF 或静态 HTML 时，分屏和全屏都能按 `Space` 翻到下一页，`Shift+Space` 回上一页。未放大时也可用 `←` / `→`。按 `p` 切换版面和正文，方便搜索、复制。
+
+**看清小字。** 在图片、PDF 或 HTML 版面里，按 `+` / `-` 调整倍率，放大后用 `h j k l` 或方向键平移，`0` 或 `Esc` 恢复整页。PDF 默认裁掉白边，按 `M` 对照原页。放大后仍可用空格翻页。
+
+![预览代码时定位并高亮 forecast.py 第 142 行](docs/images/zh-code.png)
+
+<details>
+<summary>查看同一回答里的 CSV 表格与图片预览示例</summary>
+
+![逐站数据对齐显示，底部显示已展示的列数和总列数](docs/images/zh-table.png)
+
+![用链接提示打开图表，同时对照左侧回答](docs/images/zh-hints.png)
+
+</details>
 
 ## 预览工具
 
 | 文件 | 查看方式 |
 | --- | --- |
-| PNG、JPEG、WebP 等图片 | Chafa 配合 Sixel 显示图像。终端不支持时可用 Chafa 或 Pillow 显示字符图 |
+| PNG、JPEG、WebP 等图片 | 本机 Konsole 26.12.0 及以上版本优先用 Kitty 图形协议。其他环境沿用 Chafa Sixel 或字符预览 |
 | PDF | 使用 Poppler 的 `pdfinfo`、`pdftoppm` 和 `pdftotext` 分页查看或提取文字 |
-| 本地 HTML | PySide6 的 Qt WebEngine 和 Qt PDF 用于静态版面预览。脚本和外部资源受限，交互页面请用浏览器打开 |
-| Markdown、源码、JSON、CSV、TSV | 直接阅读和搜索，可继续打开能识别的本地路径。大文件的预览会截断 |
+| 本地 HTML | PySide6 的 Qt WebEngine 和 Qt PDF 用于静态版面预览，按窗格比例调整页面。脚本和外部资源受限，交互页面请用浏览器打开 |
+| Markdown 和文本 | 阅读、搜索和跟随本地链接。大文件仅显示前 160,000 字节 |
+| 源码和配置 | 常见语言支持语法高亮，窗格宽度达到 36 列时显示行号。点击 `auth.py:142` 或用 `f` 打开 `auth.py#L142`，显示行号并高亮目标行。长文件和压缩代码回退到纯文本 |
+| CSV、TSV | 优先显示对齐的表格，最多预览 500 条记录（含首行），窄屏下 `3/6` 表示已显示 6 列中的前 3 列，可按 `F` 全屏。按 `p` 切换原文，带行号的链接直接打开原文 |
 | 目录、ZIP | 浏览目录或查看压缩包条目 |
 | DOCX、PPTX 等 | 在桌面环境用 `o` 或 `O` 交给外部应用 |
+
+本机不需要安装 Kitty 终端。SSH 和 Web 不自动启用 Kitty 协议。已确认客户端兼容时可用 `YANZI_IMAGE=kitty yanzi` 试用，显示异常时用 `YANZI_IMAGE=sixel yanzi` 或 `YANZI_IMAGE=symbols yanzi` 启动。
+
+想让 Agent 在回答时把报告翻到指定页，同时保留左侧输入焦点？可选配 [MCP 与展示规则](docs/settings-reference.md#mcp)。
 
 ## 常见问题
 
 **关掉终端，任务还在吗？**
 
-默认连接 Codex 共享后台。关窗时 yanzi 清理自己的 tmux，后台正常运行时任务可以继续。重新运行 `yanzi` 选择原会话即可。希望关窗就中断新任务，用 `yanzi --no-daemon new` 或在设置里关闭「关窗后继续运行」。
+| 场景 | 关终端或 SSH 断线 | 预览按 `Q` | Agent 内正常退出 |
+| --- | --- | --- | --- |
+| 普通单窗 | 清理工作区，Codex 后台任务可能继续 | 立即退出 | 关闭工作区 |
+| 单窗 Codex 加 `--no-daemon`，未留驻 | 前台任务可能中断 | 立即退出 | 关闭工作区 |
+| 两个及以上窗口 | 自动留驻 | 回车或 `d` 留驻，`x` 关当前，`Q` 关全部 | 只关当前窗口 |
+| 已留驻的单窗 | 继续留驻 | 立即退出 | 关闭工作区 |
+
+单窗按 `F6` → `A` → `d` 可主动留驻，多窗减到一窗也保留此状态。`--no-daemon` 只控制 Codex 共享后台。多窗菜单里关窗口需按 `y` 确认，可能中断前台任务，历史记录保留。
+
+在同一主机用同一用户运行 `yanzi`，从列表顶部接回仍在运行的工作区。一次只能连接一个客户端。用 `yanzi doctor` 查看工作区，`yanzi doctor --clean` 只清理已确认失联的工作区。
 
 **SSH 下怎样在眼前这台电脑打开网页？**
 

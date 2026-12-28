@@ -12,3 +12,7 @@ build/
 dist/*
 !dist/tabby-yanzi-links-*.zip
 tmux-*.log
+
+# Local design captures and uv working environment
+/docs/_archive/
+/uv.lock

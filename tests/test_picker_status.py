@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 picker = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "src/picker_status.py")
+    str(Path(__file__).resolve().parents[1] / "yanzi_cli/workspace/picker_status.py")
 )
 HEADER = " Resume a previous session\n\n Filter\n\n Type to search\n\n"
 SID = "00112233-4455-6677-8899-001122334455"
@@ -45,7 +45,7 @@ class Status(unittest.TestCase):
 
     def test_latest_state_and_name(self):
         self.assertEqual(self.render("  › 2d ago      提问"), "✓ 已完成  研究任务")
-        for index, (key, label) in enumerate(picker["labels"]["STATUS"].items(), 2):
+        for index, (key, label) in enumerate(picker["labels"].STATUS.items(), 2):
             with self.history as db:
                 db.execute("insert into thread_turns values(?,?,?)", (SID, key, index))
             self.assertIn(label, self.render("  › 研究任务"))

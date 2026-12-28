@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "preview"
+SCRIPTS = ROOT / "yanzi_cli/preview"
 CLI = SCRIPTS / "preview.py"
 
 
@@ -162,7 +162,18 @@ class Preview(unittest.TestCase):
             QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --disable-background-networking",
         )
         self.env.pop("QTWEBENGINE_DISABLE_SANDBOX", None)
-        self.command(sys.executable, "-I", SCRIPTS / "layout.py", path, "0")
+        from PIL import Image
+
+        def layout(ratio):
+            out = self.command(sys.executable, "-I", SCRIPTS / "layout.py", path, "0", ratio)
+            image = Path(out.stdout.splitlines()[1])
+            with Image.open(image) as src:
+                self.assertAlmostEqual(src.width / src.height, float(ratio), delta=0.03)
+            return image
+
+        wide = layout("1.5")
+        self.assertNotEqual(wide, layout("0.5"))
+        self.assertEqual(wide, layout("1.5"))
         pdf = next(self.tmp.glob("*.pdf"))
         check_page(pdf)
         if shutil.which("pdftotext"):

@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SIDE = runpy.run_path(str(ROOT / "preview/side-view.py"))
-Browser = runpy.run_path(str(ROOT / "src/browser.py"))["Browser"]
+SIDE = runpy.run_path(str(ROOT / "yanzi_cli/preview/side_view.py"))
+Browser = runpy.run_path(str(ROOT / "yanzi_cli/workspace/browser.py"))["Browser"]
 
 
 def mouse(button, x, y, end="M"):
@@ -170,6 +170,21 @@ class BrowserTest(unittest.TestCase):
         self.tabs.add.side_effect = lambda p: setattr(b, "active", False)
         b.handle(mouse(0, x + 1, y + 1))
         self.tabs.add.assert_called_once_with(target)
+        self.assertFalse(b.active)
+
+    def test_directory_preview_click_forwards_line(self):
+        (self.root / "A.md").write_text("[go](B.py#L3)")
+        target = self.root / "B.py"
+        target.write_text("one\ntwo\nthree\n")
+        b = self.b
+        b.open(self.root)
+        self.draw()
+        self.loaded()
+        self.draw()
+        y, x, _, _ = next(b.visible_links())
+        self.tabs.add.side_effect = lambda p, line: setattr(b, "active", False)
+        b.handle(mouse(0, x + 1, y + 1))
+        self.tabs.add.assert_called_once_with(target, line=3)
         self.assertFalse(b.active)
 
     def test_list_click_double_click_and_failing_files(self):

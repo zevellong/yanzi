@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "yanzi"
-version = "0.1.0"
+version = "0.2.0"
 description = "Vim-style reading and file previews for Codex, Claude Code and agy in the terminal"
 readme = "README.md"
 license = "MIT"
@@ -17,12 +17,29 @@ classifiers = ["Operating System :: POSIX :: Linux", "Environment :: Console"]
 html = ["PySide6>=6.7"]
 
 [project.scripts]
-yanzi = "yanzi_cli.src.entry:main"
+yanzi = "yanzi_cli.workspace.entry:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
 
 [tool.hatch.build.targets.wheel]
-only-include = ["src", "preview"]
-exclude = ["src/check*", "src/continuity.py"]
-sources = { "src" = "yanzi_cli/src", "preview" = "yanzi_cli/preview" }
+packages = ["yanzi_cli"]
+exclude = ["yanzi_cli/preview/html-thumbnail", "yanzi_cli/preview/preview.py"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/yanzi-preview/SKILL.md" = "yanzi_cli/skills/yanzi-preview/SKILL.md"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "preview", "tests", "README*.md", "LICENSE", "pyproject.toml"]
+only-include = ["yanzi_cli", "skills/yanzi-preview", "tests", "README.md", "README.zh-CN.md", "LICENSE", "pyproject.toml", "docs/settings-reference.md", "docs/settings-reference.en.md", "docs/requirements.md", "tabby-yanzi-links"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not integration'"
+markers = ["integration: isolated Linux terminal checks requiring local CLI tools"]
+
+[tool.ruff]
+target-version = "py311"
+extend-include = ["yanzi_cli/workspace/yanzi"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "I"]

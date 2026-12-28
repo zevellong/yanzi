@@ -2,7 +2,7 @@
 
 # Yanzi 设置与键位
 
-[返回首页](../README.zh-CN.md) · [常用设置](#常用设置) · [配置文件](#配置文件) · [自定义快捷键](#自定义快捷键)
+[返回首页](../README.zh-CN.md) · [常用设置](#常用设置) · [配置文件](#配置文件) · [自定义快捷键](#自定义快捷键) · [工作区快捷键](#工作区快捷键) · [MCP](#mcp)
 
 在预览里按 `?`，选择「设置」。也可以从 shell 运行 `yanzi settings`，或用 `yanzi keys` 直接查看生效键位。
 
@@ -23,7 +23,7 @@
 
 **编辑设置**时，用 `Tab` 选择模块，`j` / `k` 或方向键选行，`←` / `→` 切换选项，`Enter` 编辑，`/` 搜索。`Esc` 取消当前步骤，`s` 保存，`q` 放弃未保存的修改。
 
-从会话内保存时，多数设置应用到当前窗口和以后打开的窗口。其他已打开的窗口保持原样。「关窗后继续运行」和「Codex 滚轮倍率」在下次启动时生效。
+从会话内保存时，多数设置会更新当前工作区的所有窗口和以后的新窗口。其他已打开的工作区保持原样。「关窗后继续运行」和「Codex 滚轮倍率」在下次启动时生效。
 
 ## 配置文件
 
@@ -43,7 +43,7 @@ pdf_text = true
 
 | 界面 | 配置项 | 默认值 | 作用 |
 | --- | --- | --- | --- |
-| 语言 | `language` | `"zh"` | `"en"` 为英语。`"auto"` 根据语言环境选择中文或英语 |
+| 语言 | `language` | `"auto"` | `"en"` 为英语。`"auto"` 根据语言环境选择中文或英语 |
 | 预览配色 | `theme` | `"mist"` | 雾蓝、鼠尾草绿 `"sage"`、暖杏 `"apricot"`、经典深蓝 `"classic"` |
 | 默认 Agent | `default_agent` | `"last"` | 启动页和 `yanzi new` 跟随上次启动，也可固定为 `"codex"`、`"claude"` 或 `"agy"`。下次启动生效 |
 | 常驻提示栏 | `hints` | `true` | 新窗口显示底部快捷键 |
@@ -97,3 +97,66 @@ L = "jump.forward"
 | `[leader]` / `[leader.bindings]` | 预览前缀和后续动作 |
 
 启动时如果键位文件校验失败，程序提示错误并退回默认键位。可从 `yanzi keys` 对照实际结果。
+
+## 工作区快捷键
+
+默认预览键位为 `A`（`workspace.manage`）、`<`（`workspace.previous`）、`>`（`workspace.next`）和 `Q`（`workspace.quit`）。在设置中修改预览键位即可。输入区仍由 Agent CLI 控制。
+
+`background` 控制 Codex 共享后台。工作区留驻由第二个窗口成功打开或管理器中的 `d` 触发。两者独立。每个窗口单独保存 Side 状态，主题和键位在工作区内共享。
+
+管理器里按 `1`–`9` 切换到对应编号，搜索时数字正常输入。图片与文档版面的 `+`、`-` 和 PDF 的 `M` 分别对应 `view.zoom_in`、`view.zoom_out`、`view.trim`。放大时移动键用于平移，行首键（默认 `0`）复位。
+
+## MCP
+
+可选功能。Yanzi 不会改动 Agent 的配置。以 Codex 为例，把以下内容合入 `~/.codex/config.toml`，再用 `yanzi --no-daemon new` 启动一个新窗口。若客户端找不到命令，把 `command` 换成 `command -v yanzi` 输出的绝对路径。
+
+```toml
+[mcp_servers.yanzi]
+command = "yanzi"
+args = ["mcp"]
+env_vars = ["YANZI_SOCKET", "TMUX_PANE"]
+```
+
+用项目内已有文件试试“把 report.pdf 第 3 页放在右边”。客户端通过标准输入输出调用 `yanzi mcp`，无需监听网络端口。其他客户端也要传递上面两个窗口变量。
+
+**Claude Code 和 agy** 各用一条注册命令。在项目目录的 shell 中执行对应的一条，再从 Yanzi 打开该 Agent。MCP 进程需要继承 `YANZI_SOCKET` 和 `TMUX_PANE`，请勿把某个窗口的值写死在配置里。
+
+```sh
+claude mcp add yanzi -- yanzi mcp
+agy mcp add yanzi yanzi mcp
+```
+
+[Claude Code MCP](https://code.claude.com/docs/en/mcp) · [Antigravity CLI MCP](https://antigravity.google/docs/build-mcp-servers/)
+
+| 工具 | 行为 |
+| --- | --- |
+| `yanzi_preview` | 只预览当前工作目录内可读的本地文件。可指定从 1 开始的 `line`、`page` 或 `view` 为 `table` / `text`。不切焦点，不打开外部程序。返回 accepted 表示 Side 已接收，渲染可能还在进行。 |
+| `yanzi_context` | 返回本窗口 Side 可见状态、最多 6 个项目内标签及可用的行号或页码。默认不含选区。传入 `include_selection=true` 才会返回最多 2,048 字符。在 Side 用 `v` / `V` 选中后按 `i`，同一视图最多保留 90 秒选区位置。 |
+| `yanzi_windows` | 只列本工作区的窗口序号、Agent 类型、项目目录名和已知状态，不返回对话。 |
+
+**共享 Codex 后台**可能不传窗口标识。默认拒绝无法确认来源的请求。若接受按目录匹配的风险，可把参数改成 `args = ["mcp", "--project-fallback"]`。缺少身份时，仅当已连接工作区中同目录只有一个窗口、且它是当前本地 Codex 窗口时才接受预览。此时无法读取选区、标签或窗口列表。多开同一项目时建议用上面的直连配置。
+
+直连且未绑定固定线程时，同一窗口里的 `/new` 和 `/resume` 会切换到对应线程的 Side 标签。新线程在首条消息发出前可能尚未登记，此时返回 `no_active_window`，不读取旧线程。设置了 `CODEX_THREAD_ID` 或启用了 `--project-fallback` 的连接仍固定在原线程。
+
+工具返回 `unavailable: true` 时，先看 `reason`。遇到 `not_found` 或 `invalid_arguments` 可核对路径或参数后更正一次。遇到 `busy`、`outside_project`、`no_active_window` 或 `unavailable` 时直接保留普通链接，不自动重试。
+
+### 可选展示规则
+
+安装包自带 [SKILL.md](../skills/yanzi-preview/SKILL.md)。`yanzi mcp --skill` 只将内容输出到终端。按下表选择保存位置。
+
+| Agent | 默认用户级技能文件 |
+| --- | --- |
+| Codex | `~/.codex/skills/yanzi-preview/SKILL.md` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/yanzi-preview/SKILL.md` |
+| [agy](https://antigravity.google/docs/skills/) | `~/.gemini/config/skills/yanzi-preview/SKILL.md` |
+
+以下示例默认安装到 Codex。使用 Claude Code 或 agy 时，把第一行的目录改为 `$HOME/.claude/skills` 或 `$HOME/.gemini/config/skills`。已有同名技能目录时命令会停止。
+
+```sh
+skills_dir="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills_dir" &&
+  mkdir "$skills_dir/yanzi-preview" &&
+  yanzi mcp --skill > "$skills_dir/yanzi-preview/SKILL.md"
+```
+
+规则建议通常展示一个成品，最多三个，重点放在最后。技能只指导 Agent 何时调用，不自动授予权限。

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-BASE = Path(__file__).resolve().parents[1] / "preview"
+BASE = Path(__file__).resolve().parents[1] / "yanzi_cli/preview"
 
 
 @unittest.skipUnless(
@@ -26,7 +26,10 @@ class Graphics(unittest.TestCase):
             ("1|RGB,sixel|16|32|0|0", False),
             ("1|RGB,sixel|10|21|8|16", True),
         ):
-            with self.subTest(info=info), patch.dict(os.environ, {"YANZI_IMAGE": "auto"}):
+            with (
+                self.subTest(info=info),
+                patch.dict(os.environ, {"YANZI_IMAGE": "auto"}),
+            ):
                 g = graphics()
                 g.tmux_info(info)
                 self.assertEqual(g.sixel, enabled)
@@ -56,7 +59,7 @@ class Graphics(unittest.TestCase):
             tempfile.TemporaryDirectory() as d,
             patch.dict(os.environ, {"YANZI_IMAGE": "symbols"}),
         ):
-            lib = runpy.run_path(str(BASE / "side-view.py"))
+            lib = runpy.run_path(str(BASE / "side_view.py"))
             g = lib["graphics"]
             self.assertEqual(g.query(), b"")
             self.assertFalse(g.reply(b"\x1b[?1;0;256S"))
@@ -97,3 +100,62 @@ class Graphics(unittest.TestCase):
             first.toggle()
             self.assertTrue(first.sixel)
             self.assertFalse(graphics().sixel)
+
+
+def test_paper_and_viewport():
+    from PIL import Image, ImageDraw
+
+    viewport = runpy.run_path(str(BASE / "graphics.py"))["Viewport"]()
+    page = Image.new("RGBA", (800, 600))
+    draw = ImageDraw.Draw(page)
+    draw.rectangle((200, 200, 599, 399), fill="navy")
+    raw = viewport.raster(page, (400, 300))
+    assert raw.getpixel((10, 10)) == (255, 255, 255)
+    cropped = viewport.raster(page, (400, 300), pdf=True)
+    assert cropped.height < raw.height and cropped.getpixel((20, 20)) == (0, 0, 128)
+    viewport.change("view.trim")
+    assert viewport.raster(page, (400, 300), pdf=True).tobytes() == raw.tobytes()
+    for _ in range(6):
+        viewport.change("view.zoom_in")
+    assert viewport.zoom == 4
+    assert viewport.raster(page, (400, 300)).getpixel((10, 10)) == (0, 0, 128)
+    for _ in range(4):
+        viewport.change("move.left")
+        viewport.change("move.up")
+    assert viewport.x == viewport.y == 0
+    assert viewport.raster(page, (400, 300)).getpixel((10, 10)) == (255, 255, 255)
+    viewport.change("move.start")
+    assert viewport.key == (0, 0.5, 0.5, False)
+
+
+def test_kitty_transfer_and_local_detection(monkeypatch):
+    module = runpy.run_path(str(BASE / "kitty.py"))
+    for attr in (
+        "YANZI_IMAGE",
+        "SSH_TTY",
+        "SSH_CLIENT",
+        "SSH_CONNECTION",
+        "SIDE_REMOTE",
+        "YANZI_CLIENT_WEB",
+        "YANZI_BROWSER",
+    ):
+        monkeypatch.delenv(attr, raising=False)
+    for version in ("", "261199", "26.12.1", "26120x", "9999999999", "+261200"):
+        monkeypatch.setenv("KONSOLE_VERSION", version)
+        assert not module["enabled"]()
+    for version in ("261200", "261201", "270400"):
+        monkeypatch.setenv("KONSOLE_VERSION", version)
+        assert module["enabled"]()
+    monkeypatch.setenv("YANZI_CLIENT_WEB", "1")
+    assert not module["enabled"]()
+    monkeypatch.delenv("YANZI_CLIENT_WEB")
+    monkeypatch.setenv("SSH_TTY", "/dev/fixture")
+    assert not module["enabled"]()
+    monkeypatch.setenv("YANZI_IMAGE", "sixel")
+    assert not module["enabled"]()
+    data = module["frame"](b"\x89PNG\r\n\x1a\n" + b"x" * 10000, 41, 4, 82)
+    assert data.count(b"\033Ptmux;") == 4
+    assert data.count(b"m=0;") == 1 and data.count(b"m=1;") == 3
+    assert data.count(b"\033\033[4;82H") == 4 and b"i=41," in data
+    with unittest.TestCase().assertRaises(ValueError):
+        module["frame"](b"\033[Hhello", 41, 4, 82)

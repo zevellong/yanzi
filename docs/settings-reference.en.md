@@ -2,7 +2,7 @@
 
 # Yanzi settings and keys
 
-[Home](../README.md) · [Common changes](#common-changes) · [Configuration files](#configuration-files) · [Custom shortcuts](#custom-shortcuts)
+[Home](../README.md) · [Common changes](#common-changes) · [Configuration files](#configuration-files) · [Custom shortcuts](#custom-shortcuts) · [Workspace shortcuts](#workspace-shortcuts) · [MCP](#mcp)
 
 In Preview, press `?` and choose **Settings**. From a shell, run `yanzi settings` or open the effective key list with `yanzi keys`.
 
@@ -23,7 +23,7 @@ After a long jump with `J` from the outline, wait for the destination to settle 
 
 Use `Tab` to select a category, `j` / `k` or the arrows to select a row, `←` / `→` to change a choice, `Enter` to edit and `/` to search. `Esc` cancels a step, `s` saves and `q` discards unsaved edits.
 
-When saved from inside a session, most changes apply to that window and future windows. Other open windows keep their settings. Background mode and Codex wheel speed take effect on the next launch.
+Most changes saved inside a session update every window in that workspace and future launches. Other workspaces keep their settings. Background mode and Codex wheel speed take effect on the next launch.
 
 ## Configuration files
 
@@ -43,7 +43,7 @@ pdf_text = true
 
 | Setting | Key | Default | Effect |
 | --- | --- | --- | --- |
-| Language | `language` | `"zh"` | Use `"en"` for English or `"auto"` to choose Chinese or English from the locale |
+| Language | `language` | `"auto"` | Use `"en"` for English or `"auto"` to choose Chinese or English from the locale |
 | Preview theme | `theme` | `"mist"` | Mist, Sage (`"sage"`), Apricot (`"apricot"`) or Classic blue (`"classic"`) |
 | Default agent | `default_agent` | `"last"` | The picker and `yanzi new` use the last agent launched. Pin `"codex"`, `"claude"` or `"agy"` for future launches |
 | Shortcut hints | `hints` | `true` | Show the shortcut bar on startup |
@@ -97,3 +97,66 @@ L = "jump.forward"
 | `[leader]` / `[leader.bindings]` | Preview prefix and its actions |
 
 If key validation fails at startup, Yanzi reports the error and falls back to default bindings. Run `yanzi keys` to inspect the result.
+
+## Workspace shortcuts
+
+The defaults in Preview are `A` (`workspace.manage`), `<` (`workspace.previous`), `>` (`workspace.next`) and `Q` (`workspace.quit`). Remap them in Preview settings. The agent CLI handles input.
+
+`background` controls the Codex daemon. Opening a second window or pressing `d` in the manager enables workspace persistence independently. Each window has its own Side state. Themes and key bindings are shared within the workspace.
+
+In the manager, `1`–`9` switch by number. Digits in search remain text. Image and page controls `+`, `-` and PDF-only `M` map to `view.zoom_in`, `view.zoom_out` and `view.trim`. When zoomed in, movement keys pan and the line-start key (default `0`) resets the view.
+
+## MCP
+
+Opt in per client. Yanzi leaves agent settings untouched. For Codex, add the following to `~/.codex/config.toml` and start a new window with `yanzi --no-daemon new`. If needed, replace the command with the absolute path from `command -v yanzi`.
+
+```toml
+[mcp_servers.yanzi]
+command = "yanzi"
+args = ["mcp"]
+env_vars = ["YANZI_SOCKET", "TMUX_PANE"]
+```
+
+Try “Show page 3 of report.pdf in Side” with a file in your project. The client runs `yanzi mcp` over stdio, with no listening network port. Other clients also need to forward both window variables above.
+
+**Claude Code and agy** each have a registration command. Run the relevant one from your project shell, then open that agent in Yanzi. The MCP process needs to inherit `YANZI_SOCKET` and `TMUX_PANE`. Do not hard-code one pane’s values in a config file.
+
+```sh
+claude mcp add yanzi -- yanzi mcp
+agy mcp add yanzi yanzi mcp
+```
+
+[Claude Code MCP](https://code.claude.com/docs/en/mcp) · [Antigravity CLI MCP](https://antigravity.google/docs/build-mcp-servers/)
+
+| Tool | Behavior |
+| --- | --- |
+| `yanzi_preview` | Show a readable local file under the current working directory. Use one-based `line` or `page`, or set `view` to `table` or `text`. Keeps input focus and never opens an external app. An accepted request may still be rendering. |
+| `yanzi_context` | Return Side visibility, up to six local project tabs and available line or page information. Only `include_selection=true` returns selected text, up to 2,048 characters. After `v` / `V` followed by `i`, the same view remembers the selection coordinates for up to 90 seconds. |
+| `yanzi_windows` | List window numbers, agent types, project directory names and known states in this workspace. Conversation text stays private. |
+
+**Shared Codex daemon** processes may lack window identity. Unverified calls fail by default. To accept the risk of directory matching, use `args = ["mcp", "--project-fallback"]`. Without identity this only allows a preview if exactly one window in attached workspaces matches the current directory and it is an active local Codex window. Reads remain disabled. Prefer the direct configuration above for multiple agents in the same directory.
+
+Direct, unpinned connections follow `/new` and `/resume` within the same pane. Each thread keeps its own Side tabs. Until the first message registers a new thread, calls may return `no_active_window` to protect the previous thread. Connections using `CODEX_THREAD_ID` or `--project-fallback` stay pinned to the original thread.
+
+When a tool returns `unavailable: true`, check `reason`. For `not_found` or `invalid_arguments`, verify the path or arguments and correct the call once. For `busy`, `outside_project`, `no_active_window` or `unavailable`, use a regular link without retrying.
+
+### Optional display rules
+
+The wheel includes [SKILL.md](../skills/yanzi-preview/SKILL.md). Run `yanzi mcp --skill` to print it to stdout. Choose the destination for your agent.
+
+| Agent | Default personal skill file |
+| --- | --- |
+| Codex | `~/.codex/skills/yanzi-preview/SKILL.md` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/yanzi-preview/SKILL.md` |
+| [agy](https://antigravity.google/docs/skills/) | `~/.gemini/config/skills/yanzi-preview/SKILL.md` |
+
+The example installs the skill for Codex. For Claude Code or agy, set `skills_dir` to `"$HOME/.claude/skills"` or `"$HOME/.gemini/config/skills"` instead. The commands stop if the skill directory already exists.
+
+```sh
+skills_dir="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills_dir" &&
+  mkdir "$skills_dir/yanzi-preview" &&
+  yanzi mcp --skill > "$skills_dir/yanzi-preview/SKILL.md"
+```
+
+The skill suggests showing one finished result in most replies, up to three with the key item last. It grants no permissions.
