@@ -229,19 +229,56 @@ def interactive(root, env, sid, count):
         report(samples)
 
 
+def frame_costs(root, count):
+    """Compare identical visible areas, excluding transport and client drawing."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from yanzi_cli.preview import quality, side_view
+
+    print("mode     quality  document   total ms  encode ms  payload bytes")
+    layer = SimpleNamespace(image_id=1, geometry=lambda *_: (4, 2, 12, 24))
+    for mode in ("sixel", "symbols", "kitty"):
+        channel = SimpleNamespace(layer=layer) if mode == "kitty" else None
+        with patch.object(side_view, "CHANNEL", channel), patch.object(
+            side_view.graphics, "sixel", mode == "sixel"
+        ), patch.object(side_view.graphics, "cell", (12, 24)):
+            for name in quality.PROFILES:
+                for path in ("large.png", "pages.pdf"):
+                    results = []
+                    for _ in range(count):
+                        v = side_view.Viewer(root / path, root)
+                        v.width, v.height = 147, 58
+                        v.quality.configure({"quality": name, "diagnostics": True})
+                        v.render_image()
+                        if v.metrics["mode"].lower() != mode:
+                            raise RuntimeError(f"Expected {mode}, check Chafa and Poppler")
+                        results.append(v.metrics)
+                    total, enc, size = (
+                        statistics.median(r[k] for r in results[1:])
+                        for k in ("render_ms", "encode_ms", "payload_bytes")
+                    )
+                    print(f"{mode:8} {name:8} {path:10} {total:8.1f} {enc:10.1f} {size:14.0f}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--frames", action="store_true", help="Offline 4K PNG and PDF frame timings and payload sizes")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("need at least one round")
-    print(f"{'ms, excluding warmup':31}   median      p95")
+
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         env, sid = fixture["fixture"](root)
         env.update(TMUX_TMPDIR=d, TMPDIR=d, LC_MESSAGES="C")
         count = args.rounds + 1
         documents(root, count + 1)
+        if args.frames:
+            frame_costs(root, count)
+            return
+        print(f"{'ms, excluding warmup':31}   median      p95")
         components(root, env, count)
         interactive(root, env, sid, count)
 

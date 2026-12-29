@@ -71,11 +71,14 @@ def cancel_binding():
 
 
 def output(action, copy):
-    if action is None:
+    if action in (None, "selection.anchor"):
         return ""
     # Normal o opens the answer; only selection.swap is a native pager o.
     if action == "file.open":
         return invoke(action)
+    if action == "view.ask":
+        return cond("#{selection_present}" if copy else "#{E:@selecting}",
+                    invoke(action), "display-message -d 1600 '#{@ask_hint}'")
     key = km.CANONICAL.get(action)
     if action == "cancel":
         return "send-keys -X clear-selection" if copy else cancel_binding()
@@ -219,7 +222,7 @@ def tables(keys, host, counts=False):
                             yield bind(table, char, cmd)
 
 
-def generate(p, keys, host, agents, sidebar, old=()):
+def generate(p, keys, host, agents, sidebar, old=(), *, lab=LAB):
     en = p["lang"] == "en"
 
     def label(action, short=""):
@@ -262,11 +265,12 @@ def generate(p, keys, host, agents, sidebar, old=()):
         return "  ".join(filter(None, parts))
 
     copy_keys = " / ".join(k for k, a in keys["visual"].items() if a == "copy.text")
-    visual_label = f"{copy_keys} " + ("Copy   Esc Clear" if en else "复制   Esc 清除")
+    ask = label("view.ask", "Ask" if en else "提问")
+    visual_label = ask + f"   {copy_keys} " + ("Copy   Esc Clear" if en else "复制   Esc 清除")
     from yanzi_cli.workspace.themes import theme
     palette = theme(p)
     result = (
-        (LAB / "keys.conf")
+        (lab / "keys.conf")
         .read_text()
         .replace("@BG@", str(palette.bg))
         .replace("@FG@", str(palette.fg))
@@ -278,14 +282,18 @@ def generate(p, keys, host, agents, sidebar, old=()):
         f"set -g @preview_keys {quote(labels)}\nset -g @insert_keys '{enter} Preview'\n"
     )
     result += f"set -g @visual_keys {quote(visual_label)}\n"
+    ask_hint = "Select output first · v / V" if en else "请先选中输出 · v / V"
+    result += f"set -g @ask_hint {quote(ask_hint)}\n"
+    inactive = "Side · Click to focus" if en else "Side · 点击聚焦"
+    result += f"set -g @inactive_side {quote(inactive)}\n"
     result += f"set-environment -g YANZI_LANG {p['lang']}\n"
     result += "".join(f"unbind -qn {k}\n" for k in old if k in km.FUNCTION_KEYS)
-    return result + "".join(tables(keys, host, p.get("count_prefix"))) + mouse_tables()
+    return result + "".join(tables(keys, host, p.get("count_prefix"))) + mouse_tables(lab)
 
 
-def mouse_tables():
+def mouse_tables(lab=LAB):
     press, release = (
-        (LAB / "tmux.conf").read_text().split("# BEGIN click")[1].split("# END click")
+        (lab / "tmux.conf").read_text().split("# BEGIN click")[1].split("# END click")
     )
     mouse = ""
     for mod in ("", "C-"):

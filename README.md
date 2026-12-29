@@ -9,9 +9,11 @@ Use Vim motions and Vimium-style link hints to read answers, follow links and pr
 
 Use Codex, Claude Code or agy as usual. To check a reply, press <kbd>F6</kbd> for Preview and <kbd>f</kbd> to follow a link. Press <kbd>i</kbd> to pick up your draft where you left off.
 
-![Follow a link to line 142, check a CSV, switch agents and return to the original draft](docs/images/en-demo.gif)
+![Jump from an MCP note to code, find and copy a function, zoom into a chart, check a CSV, switch agents and resume the draft](docs/images/en-demo.gif)
 
-*Recorded in Konsole over 13 seconds using a sample project, offline data and simulated background agents.*
+[Watch the 1080p MP4](docs/images/en-demo.mp4) · 18 seconds · 25 fps
+
+*Recorded in Konsole with offline sample data. A script calls Yanzi MCP and simulates the other agent windows.*
 
 ## Features
 
@@ -91,6 +93,8 @@ Press `F6` for Preview, then `A` for Agent windows. Press `n` to choose the new 
 | --- | --- |
 | Preview | `<` / `>` cycle through agent windows, `H` / `L` switch Side tabs, `i` returns to input |
 | Agent windows | `1`–`9` jump by window number, `/` filters the list, `j` / `k` or arrow keys select, `Enter` or a click switches windows, `Esc` goes back |
+| Agent windows | `s` reopens the session picker to replace the current window. If the target is open, switch to it and keep both windows |
+| Agent windows | `R` previews a workspace reload. Save drafts first. Press `R` again to confirm. See [workspace shortcuts](docs/settings-reference.en.md#workspace-shortcuts) |
 | Agent windows | `x` closes the selected window, `d` detaches the workspace, `Q` closes all windows. Confirm closing with `y` |
 | Session picker | Left / right choose the agent. Up / down and Enter resume a session. Press `n` to choose a directory, starting with the originating window’s folder |
 
@@ -121,7 +125,7 @@ A footer badge like `[2/4 · ⚠1]` means you are in window 2 of 4 and one other
 
 **Press `Esc` to back out.** In Preview, it cancels the current action first, then leaves fullscreen or returns to Output. Press `i` or `F6` to type again. In the composer, your CLI handles `Esc` and may interrupt a running turn.
 
-**Keep reading in Side while Codex works.** If you enter Preview at the bottom and Yanzi can confirm completion from local Codex history, Output refreshes without taking focus. Scrolling up, searching or selecting text keeps your place. Press `G` in Output to catch up or `i` to return to the composer. In the composer, click `New activity` or press `Ctrl+End` to jump to the bottom.
+**Keep reading in Side while Codex works.** When you enter Preview at the bottom, Yanzi checks local paginated Codex history about every two seconds. It refreshes Output on completion, failure, interruption or a request for your input when safe, keeping focus in Side. Background windows catch up when you switch back. Scrolling up, searching or selecting text keeps your place. Press `G` in Output to catch up or `i` to return to the composer. In the composer, click `New activity` or press `Ctrl+End` to jump to the bottom.
 
 ### Find a chart you just viewed
 
@@ -154,6 +158,8 @@ Side refreshes the visible text file when idle. It pauses while you select text 
 For multi-page PDF and static HTML previews, `Space` goes forward and `Shift+Space` goes back in both split and fullscreen views. At fit size, you can also use `←` / `→`. Press `p` to switch between page layout and searchable text.
 
 **Read the small print.** In images, PDFs and HTML layouts, use `+` / `-` to zoom. Pan with `h j k l` or the arrows, then press `0` or `Esc` to fit the page. Yanzi trims white PDF margins by default. Press `M` to compare the original page. Space still turns pages while zoomed in.
+
+Press `R` for Fast previews on a slow SSH connection. Select text in Output or Side, or press `v` and drag on an image. Press `e` to prepare a question without sending it. Press `B` to review the last completed local Codex turn. See [quality, selections and review](docs/settings-reference.en.md#quality-and-remote-previews).
 
 ![Line 142 highlighted in forecast.py beside the original answer](docs/images/en-code.png)
 

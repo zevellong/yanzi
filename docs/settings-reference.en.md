@@ -70,6 +70,49 @@ pdf_text = true
 | Open PDF as text | `pdf_text` | `false` | Prefer extracted text. Scanned pages may have no text layer |
 | Local terminal browser | `terminal_browser` | `[]` | Supply an installed command and arguments such as `["w3m"]`. The URL is appended. Over SSH the client handles URLs |
 
+Side uses the print styles of local HTML files and leaves page scripts disabled. Press `o` on a local desktop to interact with slides, Plotly or ECharts in your browser. Over SSH or without a desktop, press `c` to copy the path.
+
+Automatic directory previews accept up to 8 MiB for HTML and 128 MiB for PDFs and images. For larger files, the browser shows the size. Press `Enter` to try a full tab, which has no such file size limit. The image decoder still enforces a 48 MP limit. If layout times out or a component is unavailable, Side explains the issue and tries to show extracted text.
+
+## Quality and remote previews
+
+Press `R` (`view.quality`) in a Side image or page layout to cycle Auto → Fast → Balanced → HD for that window. To persist a preference, save it in **Side files** or add this section at the end of `settings.toml`.
+
+```toml
+[preview]
+quality = "auto"
+local_quality = "hd"
+ssh_quality = "balanced"
+progressive = true
+idle_upgrade_ms = 500
+diagnostics = false
+```
+
+Auto chooses HD locally and Balanced over SSH. Reattaching updates the client detection. Set `ssh_quality` to `"fast"` on a slow connection to keep Fast even when idle.
+
+Repeated page, zoom and pan inputs are combined. Fast frames appear during a burst, then the target quality resumes after 500 ms. With `progressive = false`, coalescing still works at the target quality. The delay accepts 100–5000 ms. Frames already handed to the terminal cannot be withdrawn.
+
+| Mode | Image sample limit, long edge | PDF samples, fit / zoom | Symbol colors |
+| --- | ---: | ---: | --- |
+| Fast | 720 px | 800 / 800 px | 16 |
+| Balanced | 1280 px | 1400 / 1400 px | 240 |
+| HD | 2400 px | 1650 / 3300 px | Truecolor |
+
+Kitty scales to the display area. Sixel limits palette and sampling cost and uses repeated pixels to preserve the display area. Actual dimensions depend on the terminal and pane.
+
+Enable `diagnostics` for total frame time, encoding time within that total and image payload size in the footer. Cache hits show `cache`. Each private window directory contains a bounded `frames.jsonl`, reset around 256 KiB and removed on window cleanup. It records protocol, quality, cache status, timings, payload bytes and whole-frame output bytes (zero for dropped frames). Paths and contents are excluded. Measure SSH wire traffic and client display latency separately.
+
+## Ask about a selection and review a turn
+
+- Press `F6` for Preview. In Output or Side, select text with `v`, `V` or the mouse, then press `e` (`view.ask`) to quote up to 2,048 characters in a question. You can quote errors or answers directly in Output. If Yanzi cannot verify the selection it asks you to select again, keeping old clipboard contents out of the question.
+- Side includes the path and available source line numbers. Without a selection, `e` references the visible text range, current PDF page or highlighted path in the file browser. Tables quote the rendered selection. In a PDF, press `p` for selectable text.
+- Clicking a file link in Output keeps the composer focused in Insert. Click Side to focus it. In Preview, opening a file link focuses Side automatically.
+- In Side, press `V` after jumping to `demo.py:142` to start at line 142. Search or click first to start `v` at a match or a specific character. With no visible target, selection starts about a third of the way down the visible text. Gold marks the moving end. Press `o` to swap ends or `Space` to anchor the selection at the moving end. Repeat the active `v` or `V` to cancel. Double-click for a word or triple-click for a line. Releasing a drag copies the text and keeps it ready for `e`.
+- For a bitmap, press `v` and drag a rectangle. Check the gold border after release. Press `e` for a path and estimated left, top, right and bottom percentages in the oriented original, including after zoom and pan. `Esc` clears the region. No image is uploaded automatically.
+- Yanzi fills only a verified empty main Codex composer. Review and press Enter yourself. If a draft exists, the screen is uncertain or another CLI is active, Yanzi copies the prompt. Press `i` to return to input, then paste manually. Clipboard access over SSH depends on the terminal.
+- Press `y` to copy just the selection. In Side, a successful fill or copy clears the selection. Use `gv` to restore it in the same text view at the same width. If copying fails, the Side selection stays active. In turn history, `e` still edits the original question.
+- In Preview, press `B` (`view.review`) to inspect the last completed turn of a local Codex thread with paginated history. Successful structured file operations and files linked in the reply appear separately. Shell writes may be absent. Deleted files have no preview, and other links show current files. This runs on demand without a project scan or model call.
+
 ## Custom shortcuts
 
 Search for an action with `/` and press `Enter` to change a key. Use `←` / `→` to select a binding, `a` to add one, `d` to remove it and `r` to restore that action. Press `?` to check effective keys. **Advanced** includes conflict checks and a full key reset.
@@ -111,6 +154,15 @@ The defaults in Preview are `A` (`workspace.manage`), `<` (`workspace.previous`)
 `background` controls the Codex daemon. Opening a second window or pressing `d` in the manager enables workspace persistence independently. Each window has its own Side state. Themes and key bindings are shared within the workspace.
 
 In the manager, `1`–`9` switch by number. Digits in search remain text. Image and page controls `+`, `-` and PDF-only `M` map to `view.zoom_in`, `view.zoom_out` and `view.trim`. When zoomed in, movement keys pan and the line-start key (default `0`) resets the view.
+
+### Switch sessions and reload
+
+Press `F6` for Preview and `A` for Agent windows. These actions apply only outside the manager's search field. In Preview, `Q` still exits a single window directly and `R` still changes quality.
+
+- **Picked the wrong session? Press `s`** to reopen the current agent's history or the previous project filter. Back out with `Esc` without losing the draft. Selecting an open session switches to it and keeps both windows. For other sessions Yanzi starts the candidate before replacing the originating window. When prompted, press `y` to replace, `n` to keep both or `Esc` to cancel. Failed startup checks keep the original window. Replacing a single window preserves its disconnect policy.
+- **After editing the source, press `R`**. Review the agent, project, restore mode and draft warnings for each window. Press uppercase `R` again to confirm or `Esc` to cancel. This rebuilds the workspace with its window order, active window, directories, persistence and Codex `--no-daemon` mode. Local Codex uses a verified live session ID. Claude Code and agy use explicit launch IDs only, which may differ after an in-app switch. A window without an ID starts fresh in its directory. External Codex servers do not support reload.
+- **Save drafts and let foreground tasks finish first.** Reload closes the original CLIs and discards unsent drafts, Side tabs, notes and reading positions. Foreground jobs may stop. Yanzi does not replay prompts or extra flags such as `--yolo`. To keep everything running, detach with `A` → `d`.
+- Each workspace launched from source keeps its own runtime copy until closed. Edits to the checkout do not change running windows. Reattaching retains that copy. Installed Python packages skip this step. If staging fails, Yanzi tries to reattach to the old workspace. If the launcher itself is broken, repair it and run `yanzi` to reconnect. After the old CLI releases a session, native resume may still require login or other interaction.
 
 ## Projects and scratch sessions
 

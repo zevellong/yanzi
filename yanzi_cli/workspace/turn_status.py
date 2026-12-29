@@ -1,8 +1,10 @@
-"""Track local turns and renew an untouched Codex transcript on completion."""
+"""Renew a followed Codex transcript on verified local turn changes."""
 
+import re
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -10,52 +12,97 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from yanzi_cli.workspace import answer
+from yanzi_cli.workspace import answer, screen
+
+STATES = {
+    "inProgress",
+    "completed",
+    "failed",
+    "interrupted",
+    "waitingOnApproval",
+    "waitingOnUserInput",
+}
+TITLE = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{5,12}(?:\.\.\.|…)?")
+TOKEN = re.compile(r"([a-f0-9-]{29,36}):(-?\d+):([a-zA-Z]+)")
 
 
-def latest(home, title):
-    sid, _, mode, _ = answer.session(home, title)
-    if mode != "paginated":
-        return None
-    with closing(answer.readonly(home / "thread_history_1.sqlite")) as db:
-        row = db.execute(
-            """SELECT status, completed_at, rollout_ordinal FROM thread_turns
-               WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1""",
-            (sid,),
-        ).fetchone()
-    if not row:
-        return None
-    state, stamp, number = row
-    return state, stamp, f"{sid}:{int(number)}"
-
-
-def pending(home, title):
-    try:
-        row = latest(home, title)
-        return row[2] if row and row[0] == "inProgress" else ""
-    except (OSError, answer.Unavailable, sqlite3.Error, TypeError, ValueError):
+def baseline(home, title):
+    """Remember the bottom even when the next turn hasn't been written yet."""
+    if not title or not TITLE.fullmatch(title):
         return ""
+    try:
+        sid, _, mode, _ = answer.session(home, title)
+        if mode != "paginated":
+            return ""
+        with closing(answer.readonly(home / "thread_history_1.sqlite")) as db:
+            row = db.execute(
+                "SELECT status, rollout_ordinal FROM thread_turns "
+                "WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
+                (sid,),
+            ).fetchone()
+        if row:
+            state, number = row
+            return f"{sid}:{int(number)}:{state}" if state in STATES else ""
+        return f"{sid}:-1:none"
+    except (OSError, answer.Unavailable, sqlite3.Error, TypeError, ValueError):
+        # On a first turn the thread itself can still be pending. Only the
+        # poller's unique database match can promote this prefix to a full ID.
+        return title.rstrip(".…") + ":-1:none"
 
 
-def refresh(tm, title, token, main):
-    # One tmux command rechecks the exact thread, turn and native footer.
-    # Never dispatch into a composer, a selection, Find or an approval.
+def changed_turn(w):
+    """Return a new checkpoint only for a verified, still-followed window."""
+    if not (w.active and w.preview and w.live_thread and w.turn and w.state in STATES):
+        return ""
+    old = TOKEN.fullmatch(w.follow)
+    if not old or not w.sid.startswith(old[1]):
+        return ""
+    sid, _, number = w.turn[2].partition(":")
+    if sid != w.sid or not number.isdecimal() or int(number) < int(old[2]):
+        return ""
+    if int(number) == int(old[2]) and w.state == old[3]:
+        return ""
+    return f"{sid}:{number}:{w.state}"
+
+
+def refresh(tm, title, token, main, next_token):
+    """Acknowledge a change only after the renewed transcript is visible."""
+    if not TITLE.fullmatch(title) or not re.fullmatch(r"%\d+", main):
+        return False
+    if token != "manual" and not TOKEN.fullmatch(token):
+        return False
+    if next_token and not TOKEN.fullmatch(next_token):
+        return False
     guard = (
-        "#{==:#{window_active}#{@preview}#{E:@transcript}#{E:@selecting}#{pane_in_mode}"
-        "#{YANZI_NATIVE_PRESS}#{@FOLLOW}|#{pane_title},11100"
+        "#{==:#{window_active}#{@preview}#{@reading}#{pane_in_mode}#{E:@selecting}"
+        "#{E:@finding}#{E:@native_side}#{YANZI_NATIVE_PRESS}|#{@FOLLOW}|#{pane_title},1110000|"
         + token
         + "|"
         + title
         + "}"
     )
-    tm(
-        "if-shell",
-        "-t",
-        main,
-        "-F",
-        guard,
-        f"set -wu -t {main} @FOLLOW ; send-keys -t {main} q C-End F12",
-    )
+    pager = "#{&&:" + guard + ",#{E:@transcript}}"
+    # If q completed after a previous timeout, resume at the composer.
+    tm("if-shell", "-t", main, "-F", pager, f"send-keys -t {main} q")
+    if not screen.resume_bottom(tm, main, guard, reopen=True):
+        return False
+    deadline = time.monotonic() + 0.8
+    while True:
+        if (
+            tm(
+                "if-shell",
+                "-t",
+                main,
+                "-F",
+                pager,
+                f"set -w -t {main} @FOLLOW '{next_token}' ; display -p ok",
+            )
+            == "ok"
+        ):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.025)
 
 
 def status_label(state, stamp, en):
@@ -74,8 +121,6 @@ def status_label(state, stamp, en):
 
 def populate(rows, home):
     """Resolve terminal IDs in one snapshot. Never infer a thread from its cwd."""
-    import re
-
     from yanzi_cli.agents import indexes
 
     local = [w for w in rows if w.local and w.host == "codex"]
@@ -89,11 +134,9 @@ def populate(rows, home):
         with closing(indexes.readonly(home / "state_5.sqlite")) as db:
             db.execute("BEGIN")
             for w in local:
-                prefix = w.title.removesuffix("...").removesuffix("…")
-                if not re.fullmatch(
-                    r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{5,12}", prefix
-                ):
+                if not TITLE.fullmatch(w.title):
                     continue
+                prefix = w.title.rstrip(".…")
                 w.sid = ""
                 found = db.execute(
                     "SELECT id,history_mode FROM threads WHERE id GLOB ? LIMIT 2",
@@ -167,8 +210,8 @@ def wait_for_client(child, root, home):
             w = next((w for w in rows if w.active), None)
             if not w:
                 continue
-            if w.turn and w.state == "completed" and w.follow == w.turn[2]:
-                refresh(tm, w.title, w.follow, w.main)
+            if target := changed_turn(w):
+                refresh(tm, w.title, w.follow, w.main, target)
             lang, _, visible = (
                 tm("display", "-p", "#{YANZI_LANG}|#{YANZI_TURN}").partition("|")
                 if w.turn

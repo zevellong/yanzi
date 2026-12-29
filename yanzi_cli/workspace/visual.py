@@ -120,9 +120,14 @@ class Selection:
         cells = units(self.rows[row])
         start, end = cut
         before = "".join(cells[:start])
-        selected = "".join(cells[start:end]) or " "
+        selected = cells[start:end] or [" "]
         after = "".join(cells[end:]) if end is not None else ""
-        return before + "\033[30;48;5;153m" + selected + "\033[0m" + after
+        blue = "\033[30;48;5;153m"
+        if row == self.row and not self.dragged:
+            # Color a whole glyph, even for CJK and combining characters.
+            active = min(max(0, self.col - start), len(selected) - 1)
+            selected[active] = "\033[30;48;5;221m" + selected[active] + blue
+        return before + blue + "".join(selected) + "\033[0m" + after
 
     def text(self, whole=False):
         a, b = sorted((self.anchor[0], self.row))
@@ -188,19 +193,22 @@ def status(v):
     en = os.getenv("YANZI_LANG") == "en"
 
     def label(action, zh="", eng=""):
-        key = binding(ch.keys, action, "visual" if action == "copy.text" else "preview")
+        key = binding(ch.keys, action, "visual") if v.visual is not None else ""
+        key = key or binding(ch.keys, action)
         text = (eng if en else zh) or km.ACTIONS[action][2 if en else 1]
         return f"{key} {text}" if key else ""
 
     if v.query is not None:
         return "Esc Cancel  Enter Find" if en else "Esc 取消  Enter 查找  Ctrl+U 清空"
     if v.visual is not None and v.visual.dragged:
-        tips = "Esc Clear  v Visual" if en else "Esc 清除  v 选区"
-        return (label("copy.text") + "  " + tips).strip()
+        tips = "Esc Clear" if en else "Esc 清除"
+        return "  ".join(filter(None, (label("view.ask", "提问", "Ask"), label("copy.text"), tips)))
     if v.visual is not None:
         return "  ".join(
             [
                 label("copy.text"),
+                label("view.ask", "提问", "Ask"),
+                label("selection.anchor", "重设起点", "Anchor"),
                 "Esc Cancel" if en else "Esc 取消",
                 binding(ch.keys, "selection.swap", "visual")
                 + " "
@@ -209,9 +217,14 @@ def status(v):
         )
     tips = [label("link.hints"), label("help.actions"), label("mode.insert", "输入", "Input"),
             label("view.fullscreen")]
+    if not v.monitor and not v.web:
+        tips.insert(1, label("view.ask", "提问", "Ask"))
     if not v.text and not v.browsing and not v.monitor:
+        tips.insert(0, label("view.quality", "画质", "Quality"))
         for action in ("view.zoom_out", "view.zoom_in"):
             tips.append(label(action))
+        if not v.paged and getattr(v, "surface", None):
+            tips.insert(1, label("selection.start", "框选", "Region"))
         if v.ext == ".pdf":
             tips.append(label("view.trim"))
         if v.viewport.level:
@@ -251,6 +264,12 @@ def toolbar(v, sub):
         ]
     )
     text = ""
+    if not v.text and not v.browsing and not v.monitor:
+        sub = sub.rstrip()
+        available = v.width - 2
+        if cell_len(sub) > available:
+            sub = sub.split("   H/L")[0].replace("Auto/", "")
+        actions = actions[:max(0, (available - cell_len(sub)) // 4)]
     if v.text and v.table_size and not v.browsing:
         sub = sub.rstrip()
         available = v.width - 2
@@ -287,23 +306,7 @@ def text_mouse(ch, v, button, x, y, up):
     if up:
         ch.text_press = None
     moved = (x, y, v.top) != (start_x, start_y, top)
-    if not v.visual and not moved:
-        if up:
-            cell = Selection([v.rows[v.top + y - 4]], 0) if v.top + y - 4 < len(v.rows) else None
-            if cell:
-                cell.point(0, max(0, x - 2 - gutter))
-                v.reading_point = v.top + y - 4, cell.col
-            v.mouse(0, x, y)
-        return True
-    if moved or button == 32:
-        ch.text_click = None
-        if not v.visual:
-            mark = Selection(v.rows, top)
-            mark.dragged = True
-            mark.point(top + start_y - 4, max(0, start_x - 2 - gutter))
-            mark.anchor = mark.row, mark.col
-            v.visual = mark
-    elif up and not v.visual.dragged:
+    if up and not moved and not (v.visual and v.visual.dragged):
         now = time.monotonic()
         last = getattr(ch, "text_click", None)
         cell = (id(v), v.top + y - 4, x)
@@ -315,10 +318,35 @@ def text_mouse(ch, v, button, x, y, up):
             mark.anchor = mark.row, mark.col
             if count == 2:
                 mark.word()
+            # Mouse-only marks are disposable on the next click, like a drag.
+            # In explicit Visual mode a later click still moves the active end.
+            mark.dragged = v.visual is None
             v.visual = mark
+            v.recent_selection = None
             v.notice = ""
             v.dirty = True
             return True
+    if not v.visual and not moved:
+        if up:
+            cell = Selection([v.rows[v.top + y - 4]], 0) if v.top + y - 4 < len(v.rows) else None
+            if cell:
+                cell.point(0, max(0, x - 2 - gutter))
+                v.reading_point = v.top + y - 4, cell.col
+                if v.focus_rows or v.match is not None:
+                    v.focus_rows = ()
+                    v.match = None
+                    v.notice = ""
+                    v.dirty = True
+            v.mouse(0, x, y)
+        return True
+    if moved or button == 32:
+        ch.text_click = None
+        if not v.visual:
+            mark = Selection(v.rows, top)
+            mark.dragged = True
+            mark.point(top + start_y - 4, max(0, start_x - 2 - gutter))
+            mark.anchor = mark.row, mark.col
+            v.visual = mark
     if v.visual:
         v.visual.point(v.top + max(0, min(y - 4, v.height - 1)), max(0, x - 2 - gutter))
         v.notice = ""
@@ -328,7 +356,13 @@ def text_mouse(ch, v, button, x, y, up):
                 v.visual = None
             else:
                 save_mark(v)
-                v.notice = copy(text)
+                result = copy(text)
+                if result == "复制失败":
+                    v.notice = result
+                else:
+                    v.notice = status(v)
+                    if v.width >= 48 and result.startswith("已写入 tmux"):
+                        v.notice += "  · Shift+drag" if os.getenv("YANZI_LANG") == "en" else "  · Shift+拖选"
         v.dirty = True
     return True
 
@@ -339,6 +373,11 @@ def mouse(tabs, key, match):
     button, x, y = map(int, match.groups()[:3])
     up = match[4] == b"m"
     wheel = button in (64, 65)
+    if (not tabs.browser.active and getattr(v, "marking", False) and not wheel
+            and (y >= 4 or v.anchor is not None)):
+        from yanzi_cli.workspace.question import drag
+        drag(v, button, x-2, y-4, up)
+        return
     body = v.text and not v.monitor and not tabs.browser.active and v.query is None
     # Changing the active pane can reset the terminal's mouse protocol. Wait
     # for release if this press could still be the start of a text drag.
@@ -399,9 +438,7 @@ def mouse(tabs, key, match):
             for left, right, action in getattr(v, "controls", []):
                 if left <= x < right:
                     if action == "view.fullscreen":
-                        if not control.fmt("#{@preview}") and not control[
-                            "preview_mode"
-                        ](restore=False):
+                        if not control.fmt("#{@preview}") and not control.preview_mode(restore=False):
                             return
                         ch.activate()
                     dispatch(tabs, action)
@@ -460,6 +497,41 @@ def save_mark(v):
         v.previous_mark = (v.width, mark.anchor, mark.row, mark.col, mark.linewise)
 
 
+def start_selection(v, linewise):
+    """Pick a visible target in the current rendering, without the line gutter."""
+    end = min(v.top + v.height, len(v.rows))
+    row = next((r for r in v.focus_rows if v.top <= r < end), None)
+    col = 0
+    if row is None and v.match is not None and v.top <= v.match < end:
+        row = v.match
+        text = ANSI.sub("", v.rows[row])
+        hit = re.search(re.escape(v.search), text, re.IGNORECASE)
+        if hit:
+            col = len(units(text[:hit.start()]))
+    if row is None:
+        row, col = getattr(v, "reading_point", (-1, 0))
+        if not v.top <= row < end:
+            # Rich can add a blank row after the final newline.
+            if end == len(v.rows) and end and not ANSI.sub("", v.rows[-1]).strip():
+                end -= 1
+            row, col = v.top + max(0, end - v.top) // 3, 0
+    if v.table_mode and end > v.top:
+        # Rich places a horizontal rule between CSV headers and records.
+        def data(i):
+            return ANSI.sub("", v.rows[i]).strip(" ─━┄┈")
+        if not data(row):
+            row = next((i for i in range(row+1, end) if data(i)),
+                       next((i for i in range(row-1, v.top-1, -1) if data(i)), row))
+            col = 0
+    mark = Selection(v.rows, row, linewise)
+    mark.col = min(col, max(0, len(units(mark.rows[mark.row])) - 1))
+    mark.anchor = mark.row, mark.col
+    v.visual = mark
+    v.recent_selection = None
+    v.notice = ""
+    v.dirty = True
+
+
 def reading_point(v):
     # Plain Side text has no persistent caret. Prefer the last click, search
     # result or Visual endpoint while it is still visible.
@@ -484,6 +556,7 @@ def text_command(v, action):
         else:
             _, mark.anchor, mark.row, mark.col, mark.linewise = saved
             v.visual = mark
+            v.notice = ""
             v.top = min(mark.row, max(v.top, mark.row - v.height + 1))
     elif action == "search.word":
         if (v.match is not None or not hasattr(v, "reading_point")) and (
@@ -520,6 +593,7 @@ def dispatch(tabs, action):
         "mode.insert",
         "mode.toggle",
         "mode.preview",
+        "view.review",
         "focus.switch",
         "focus.output",
         "hints.toggle",
@@ -532,10 +606,42 @@ def dispatch(tabs, action):
     if action in ("help.actions", "settings.open"):
         control.panel(action, tabs)
         return
+    if not browser and not v.text and not v.paged and not v.monitor:
+        if action == "selection.start" and v.surface:
+            v.anchor = v.region = None
+            v.marking = True
+            v.notice = "Drag to select · Esc" if os.getenv("YANZI_LANG") == "en" else "拖动框选区域 · Esc 取消"
+            v.dirty = True
+            return
+        if action == "cancel" and (v.marking or v.region):
+            v.anchor = v.region = None
+            v.marking = False
+            v.notice = ""
+            v.dirty = True
+            return
+        if v.marking and action != "view.ask":
+            v.marking = False
+            v.anchor = None
+            v.notice = ""
+            v.dirty = True
+    if action in ("selection.start", "selection.line") and v.paged and not v.text:
+        en = os.getenv("YANZI_LANG") == "en"
+        ask = binding(ch.keys, "view.ask")
+        read = binding(ch.keys, "view.text")
+        v.notice = (f"{ask} Ask page · {read} Text to select" if en
+                    else f"{ask} 提问本页 · {read} 切正文选字")
+        v.dirty = True
+        return
+    if action == "view.ask":
+        from yanzi_cli.workspace.question import ask
+        ask(v)
+        return
     if action == "view.fullscreen":
         control.zoom()
         return
     if v.visual is not None:
+        if action == ("selection.line" if v.visual.linewise else "selection.start"):
+            action = "cancel"
         if action in ("copy.text", "copy.line", "cancel", "search.word"):
             save_mark(v)
             v.reading_point = v.visual.row, v.visual.col
@@ -551,6 +657,9 @@ def dispatch(tabs, action):
         elif action == "cancel":
             v.recent_selection = None
             v.visual = None
+            v.notice = ""
+        elif action == "selection.anchor":
+            v.visual.anchor = (v.visual.row, v.visual.col)
             v.notice = ""
         elif action in km.ALLOWED["visual"]:
             v.visual.move(key, v.height)
@@ -600,6 +709,11 @@ def dispatch(tabs, action):
         tabs.current.notice = "" if ok else "无法刷新文件"
         tabs.current.dirty = True
         return
+    if action == "view.quality" and not (browser or v.text or v.monitor):
+        v.quality.cycle()
+        v.motion.reset()
+        v.dirty = True
+        return
     if v.monitor and v.monitor.handle(tabs, key):
         return
     if not browser and not v.text and not v.monitor and (
@@ -607,6 +721,7 @@ def dispatch(tabs, action):
         or (action == "view.trim" and v.ext == ".pdf")
         or (v.viewport.level and (action in km.MOVES or action == "cancel"))
     ) and v.viewport.change(action):
+        v.motion.change(v.quality.prefs)
         v.notice = ""
         v.dirty = True
         return
@@ -630,9 +745,10 @@ def dispatch(tabs, action):
     elif action in ("selection.restore", "copy.line", "copy.to_end", "search.word") or action.startswith("align."):
         text_command(v, action)
     elif v.text and action in ("selection.start", "selection.line"):
-        v.recent_selection = None
-        v.visual = Selection(v.rows, v.top, action == "selection.line")
-        v.dirty = True
+        # A fast Esc followed by V can be delivered in the same PTY read.
+        # A visible Side selection must own subsequent keyboard input.
+        ch.activate()
+        start_selection(v, action == "selection.line")
     elif action == "search.open" and (v.text or v.paged):
         v.query = ""
         v.footer()
@@ -728,7 +844,7 @@ def handle(tabs, raw):
             v.notice = ""
             v.dirty = True
             return
-        if keys["visual"].get(name) != "copy.text":
+        if keys["visual"].get(name, action) not in ("copy.text", "view.ask"):
             v.visual = None
             v.notice = ""
             v.dirty = True

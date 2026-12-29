@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import re
+import time
 
 from yanzi_cli.workspace.scope import MAIN
 from yanzi_cli.workspace.scope import state as window_state
@@ -94,3 +95,52 @@ def composer(lines, raw=""):
         if top + 1 < bottom and lines[top + 1].lstrip().startswith(("›", "❯", "> ")):
             return range(top, bottom + 1)
     return range(0)
+
+
+def bottom_banner(line):
+    return bool(re.fullmatch(r"(?:New activity · )?↓ Back to bottom · esc", line.strip()))
+
+
+def resume_bottom(tm, main, guard, *, reopen=False):
+    """Wait for the actual main composer. Never send keys to a menu or Find."""
+    ready = (
+        "#{&&:" + guard + ",#{==:#{pane_current_command}:#{cursor_flag}:#{pane_in_mode}:"
+        "#{E:@finding}:#{E:@native_side}:#{E:@transcript},codex:1:0:0:0:0}}"
+    )
+    deadline = time.monotonic() + 0.8
+    sent = 0
+    incomplete = 0
+    while time.monotonic() < deadline:
+        flags = tm("display", "-p", "-t", main, guard + ready + ":#{cursor_y}")
+        state, _, y = flags.partition(":")
+        if not state.startswith("1"):
+            return False
+        if state != "11":
+            time.sleep(0.02)
+            continue
+        raw = tm("capturep", "-peN", "-t", main)
+        lines = [s.rstrip() for s, _ in parse(raw)]
+        box = composer(lines, raw)
+        if not box or not y.isdecimal() or not box.start < int(y) < box.stop - 1:
+            # The cursor flag can change before the composer is painted.
+            # Give it two more frames without sending anything to unknown UI.
+            if incomplete >= 2:
+                return False
+            incomplete += 1
+            time.sleep(0.025)
+            continue
+        incomplete = 0
+        stale = box.start and bottom_banner(lines[box.start - 1])
+        if sent and not stale:
+            if not reopen:
+                return True
+            return tm("if-shell", "-t", main, "-F", ready,
+                      f"send-keys -t {main} F12 ; display -p ok") == "ok"
+        if sent < 2:
+            if tm("if-shell", "-t", main, "-F", ready,
+                  f"send-keys -t {main} C-End ; display -p ok") != "ok":
+                return False
+            sent += 1
+        # Allow the host to retire its previous frame before checking the banner.
+        time.sleep(0.04)
+    return False

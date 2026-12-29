@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 
 
 class Graphics:
@@ -66,7 +67,7 @@ class Graphics:
         return False
 
 
-def sixel_frame(render, path, columns, rows, cell):
+def sixel_frame(render, path, columns, rows, cell, work=8):
     """Limit the raster to the pane. Never copy terminal modes from an encoder."""
     width, height = min(2400, columns * cell[0]), min(2160, rows * cell[1])
     # Chafa in pipe mode generally assumes 10x20. Verify the actual raster,
@@ -82,7 +83,7 @@ def sixel_frame(render, path, columns, rows, cell):
             "--animate=off",
             "--threads=2",
             "--scale=max",
-            "--work=8",
+            f"--work={work}",
             "--bg=white",
             "--align=left,top",
             "--dither=none",
@@ -111,6 +112,22 @@ def pixel_box(columns, rows, cell):
     return max(10, width // 10 * 10), max(20, (height - 6) // 20 * 20)
 
 
+def open_image(path):
+    """Enforce the same pixel limit before Pillow or the thumbnail encoder decodes."""
+    from PIL import Image
+
+    from yanzi_cli.preview.feedback import PreviewError
+
+    try:
+        source = Image.open(path)
+    except Image.DecompressionBombError as exc:
+        raise PreviewError("pixels") from exc
+    if source.width * source.height > 48_000_000:
+        source.close()
+        raise PreviewError("pixels")
+    return source
+
+
 class Viewport:
     """One per document. Panning is relative to the available overflow."""
 
@@ -126,6 +143,7 @@ class Viewport:
         self.level = 0
         self.x = self.y = 0.5
         self.trim = True
+        self.bounds = None
         self.release()
 
     def release(self):
@@ -189,6 +207,7 @@ class Viewport:
         w, h = min(image.width, width / scale), min(image.height, height / scale)
         x = (image.width - w) * self.x
         y = (image.height - h) * self.y
+        self.bounds = (x / image.width, y / image.height, w / image.width, h / image.height)
         target = max(1, round(w * scale)), max(1, round(h * scale))
         view = image.resize(
             target,
@@ -201,9 +220,15 @@ class Viewport:
             )
         return view
 
-    def prepare(self, path, dest, size, pdf=False, sixel=False):
+    def prepare(self, path, dest, size, pdf=False, sixel=False, *, profile=None, region=None):
         from PIL import Image
 
+        self.bounds = None
+        self.encode_started = None
+        self.display_size = None
+        full_size = size
+        if profile:
+            size = profile.box(size)
         try:
             if not self.level:
                 self.release()
@@ -218,10 +243,8 @@ class Viewport:
             )
             if identity != self._identity:
                 self.release()
-                with Image.open(path) as source:
+                with open_image(path) as source:
                     pixels = source.width * source.height
-                    if pixels > 48_000_000:
-                        raise ValueError("Image exceeds preview limit")
                     # Repeated pans use the same decoded pixels. Limit this
                     # to the active document and avoid copying large images.
                     if self.level and pixels <= 12_000_000 and not pdf:
@@ -231,11 +254,33 @@ class Viewport:
                         image = self.raster(source, size, pdf)
             if self._source is not None:
                 image = self.raster(self._source, size, pdf)
-        except Image.DecompressionBombError as exc:
-            raise ValueError("Image exceeds preview limit") from exc
         except OSError:
             # Chafa can read additional formats such as SVG.
             return path
+        if region:
+            from PIL import ImageDraw
+            x, y, w, h = self.bounds
+            left, top, right, bottom = region
+            box = ((left-x)*image.width/w, (top-y)*image.height/h,
+                   (right-x)*image.width/w, (bottom-y)*image.height/h)
+            pen = ImageDraw.Draw(image)
+            pen.rectangle(box, outline="#091221", width=6)
+            pen.rectangle(box, outline="#ffb71c", width=4)
+        self.encode_started = time.perf_counter()
+        if sixel and profile and profile.label != "HD":
+            # Fewer palette runs matter even when the pane is already narrow.
+            image = image.quantize(colors=32 if profile.label == "Fast" else 96,
+                                   method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+        if size != full_size:
+            # Kitty scales at the client. Sixel has no portable display-size
+            # field, so enlarge with repeated runs rather than shrink the pane.
+            self.display_size = tuple(
+                min(limit, max(1, round(n * limit / original)))
+                for n, limit, original in zip(image.size, full_size, size)
+            )
+            if sixel:
+                image = image.resize(self.display_size, Image.Resampling.NEAREST)
+        self.output_size = image.size
         if sixel:
             # A pipe-mode Chafa frame rounds each dimension up to a full
             # 10×20 cell. Pad the last partial cell instead of stretching text.
@@ -244,5 +289,7 @@ class Viewport:
                 paper = Image.new("RGB", grid, "white")
                 paper.paste(image)
                 image = paper
-        image.save(dest, "PNG", compress_level=1)
+        # Intermediate encoder files never travel over SSH.
+        level = profile.compression if profile and hasattr(dest, "getvalue") else 1
+        image.save(dest, "PNG", compress_level=level)
         return dest

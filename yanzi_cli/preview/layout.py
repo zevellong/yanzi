@@ -2,24 +2,45 @@
 
 import hashlib
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QMarginsF, QSize, QSizeF, QTimer, QUrl
-from PySide6.QtGui import QGuiApplication, QPageLayout, QPageSize
-from PySide6.QtPdf import QPdfDocument
+# The parent interprets these statuses without exposing Qt logs in a pane.
+QT_ERROR, LAYOUT_TIMEOUT = 3, 4
+try:
+    from PySide6.QtCore import QMarginsF, QSize, QSizeF, QTimer, QUrl
+    from PySide6.QtGui import QGuiApplication, QPageLayout, QPageSize
+    from PySide6.QtPdf import QPdfDocument
+except (ImportError, OSError):
+    raise SystemExit(QT_ERROR) from None
 
 src = Path(sys.argv[1]).resolve(strict=True)
 skip = max(0, int(sys.argv[2]))
 cache = Path(os.environ["YANZI_CACHE"])
 meta = src.stat()
+# Bounded sniffing only affects the static-view hint and older Qt's fallback.
+with src.open("rb") as stream:
+    sample = stream.read(1 << 20).lower()
+interactive = any(
+    token in sample
+    for token in (
+        b'class="reveal"',
+        b"class='reveal'",
+        b"reveal.js",
+        b"reveal.initialize",
+        b"plotly",
+        b"echarts",
+    )
+)
 # Quantize aspect ratios to bound the print cache during a divider drag.
 aspect = (
     max(0.5, min(2.0, round(float(sys.argv[3]) * 4) / 4)) if len(sys.argv) > 3 else 1.5
 )
 key = hashlib.sha256(
-    os.fsencode(src) + f"/{meta.st_size}/{meta.st_mtime_ns}/{aspect}".encode()
+    os.fsencode(src)
+    + f"/css-margins/{meta.st_size}/{meta.st_mtime_ns}/{aspect}".encode()
 ).hexdigest()
 pdf = cache / (key + ".pdf")
 app = QGuiApplication(["yanzi-layout"])
@@ -71,6 +92,15 @@ def typeset():
         attrs.LocalStorageEnabled,
     ):
         page.settings().setAttribute(feature, False)
+    # Fixed-size slides commonly set @page to the exact slide dimensions.
+    # Adding our document margin pushes the footer onto a separate page.
+    margin = 6
+    if hasattr(attrs, "PreferCSSMarginsForPrinting"):
+        page.settings().setAttribute(attrs.PreferCSSMarginsForPrinting, True)
+    elif re.search(
+        rb"@page[^{}]{0,100}\{[^{}]{0,1024}\bmargin\s*:\s*0(?:px|mm|pt)?\s*[;}]", sample
+    ):
+        margin = 0
     layout = QPageLayout(
         QPageSize(
             QSizeF(200 * min(1, aspect), 200 / max(1, aspect)),
@@ -78,7 +108,7 @@ def typeset():
             "Side",
         ),
         QPageLayout.Orientation.Portrait,
-        QMarginsF(6, 6, 6, 6),
+        QMarginsF(margin, margin, margin, margin),
         QPageLayout.Unit.Millimeter,
     )
 
@@ -98,15 +128,18 @@ def typeset():
         app.quit()
 
     page.loadFinished.connect(ready)
-    QTimer.singleShot(10000, lambda: app.exit(1))
+    QTimer.singleShot(10000, lambda: app.exit(LAYOUT_TIMEOUT))
     page.load(QUrl.fromLocalFile(str(src)))
     status = app.exec()
     if status or not pdf.is_file():
-        raise SystemExit(1)
+        raise SystemExit(status or 1)
 
 
 if not pdf.is_file():
-    typeset()
+    try:
+        typeset()
+    except ImportError:
+        raise SystemExit(QT_ERROR) from None
 doc = QPdfDocument(None)
 if doc.load(str(pdf)) != QPdfDocument.Error.None_ or doc.pageCount() < 1:
     raise SystemExit(1)
@@ -131,3 +164,5 @@ if not picture.is_file():
     os.replace(tmp.name, picture)
 print(doc.pageCount())
 print(picture)
+if interactive:
+    print("static")

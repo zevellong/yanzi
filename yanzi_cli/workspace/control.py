@@ -29,6 +29,15 @@ def fmt(value, pane=MAIN):
     return tm("display", "-p", "-t", pane, value)
 
 
+def toast(message):
+    """Keep the pane live behind the message on tmux versions with -C."""
+    args = ("-t", MAIN, "-d", "2400", "-l", message)
+    try:
+        tm("display-message", "-C", *args)
+    except subprocess.CalledProcessError:
+        tm("display-message", *args)
+
+
 def notify(message):
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
         client.settimeout(0.25)
@@ -106,9 +115,8 @@ def input_mode():
         tm("if-shell", "-t", MAIN, "-F", "#{E:@transcript}", f"send-keys -t {MAIN} q")
         # A mouse click can already have closed the pager. Wait for the
         # composer frame before resuming follow in either case.
-        ready = "#{==:#{pane_current_command}:#{cursor_flag}:#{pane_in_mode}:#{E:@finding},codex:1:0:0}"
-        if await_flag(ready, 0.3):
-            tm("if-shell", "-t", MAIN, "-F", ready, f"send-keys -t {MAIN} C-End")
+        from yanzi_cli.workspace.screen import resume_bottom
+        resume_bottom(tm, MAIN, "#{==:#{window_active}#{@preview}#{pane_active},111}")
     tm(
         "set",
         "-wu", "-t", MAIN,
@@ -142,13 +150,13 @@ def insert_selection():
     ) == "1"
 
 
-def pending_turn(title):
-    # Only the verified local thread and this specific unfinished turn.
+def follow_baseline(title):
+    # Only from the bottom of a local Codex thread.
     if not title or fmt("#{@agents}") != "1":
         return ""
     from yanzi_cli.workspace import turn_status as turns
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
-    return turns.pending(home, title)
+    return turns.baseline(home, title)
 
 
 def preview_mode(restore=True):
@@ -171,7 +179,7 @@ def preview_mode(restore=True):
                 return False
         from yanzi_cli.workspace.screen import remember_files
         title = remember_files(tm)
-        follow = "" if marked else pending_turn(title)
+        follow = "" if marked else follow_baseline(title)
         tm("set", "-w", "-t", MAIN, "@FOLLOW", follow, ";",
            "set", "-w", "-t", MAIN, "@reading", "1", ";", "send-keys", "-t", MAIN, "F12")
         if not await_flag("#{E:@transcript}"):
@@ -261,10 +269,19 @@ def focus(action):
         cancel_native(action.split(".")[1])
     elif action == "move.last" and left == "1":
         # G at the old end must also follow a reply that is still in flight.
-        token = pending_turn(fmt("#{pane_title}"))
-        tm("if-shell", "-t", MAIN, "-F",
-           "#{==:#{@preview}#{E:@transcript}#{E:@selecting}#{pane_in_mode},1100}",
-           f"set -w -t {MAIN} @FOLLOW '{token}' ; send-keys -t {MAIN} q C-End F12")
+        from yanzi_cli.workspace import turn_status
+        title = fmt("#{pane_title}")
+        token = follow_baseline(title)
+        if not turn_status.TITLE.fullmatch(title):
+            tm("if-shell", "-t", MAIN, "-F", "#{E:@transcript}", f"send-keys -t {MAIN} G")
+        elif tm("if-shell", "-t", MAIN, "-F",
+                "#{==:#{@preview}#{E:@transcript}#{E:@selecting}#{pane_in_mode},1100}",
+                f"set -w -t {MAIN} @FOLLOW manual ; display -p ok") == "ok":
+            if not turn_status.refresh(tm, title, "manual", MAIN, token):
+                # A slow G must not strand the poller on a manual marker.
+                retry = title.rstrip(".…") + ":-1:none" if token else ""
+                tm("if-shell", "-t", MAIN, "-F", "#{==:#{@FOLLOW},manual}",
+                   f"set -w -t {MAIN} @FOLLOW '{retry}'")
     elif action.startswith("workspace."):
         from yanzi_cli.workspace.manager import dispatch
         if sys.argv[1:2] == ["--pane"] and action in ("workspace.manage", "workspace.quit"):
@@ -326,6 +343,8 @@ def focus(action):
             action,
             timeout=None,
         )
+    elif action == "view.review" and agents == "1" and fmt("#{@host}") == "codex":
+        show("review")
     elif action == "browser.toggle":
         show("browser")
     elif action == "side.hide":
@@ -367,6 +386,9 @@ def focus(action):
         )
     elif action in ("settings.open", "help.actions", "search.open"):
         panel(action)
+    elif action == "view.ask" and left == "1":
+        from yanzi_cli.workspace.question import ask_output
+        ask_output()
     elif left == "0" and action in km.ACTIONS:
         notify("action " + action)
     elif action in ("file.open", "file.choose") and agents == "1":
@@ -423,12 +445,13 @@ def click(row, col, probe=False, count=1, defer=False, input_only=False, deliver
     # The native activity strip belongs to the composer, not to the answer.
     # Match the full label immediately above the box, never a phrase in prose.
     if composer and composer.start > 0 and (probe or defer):
+        from yanzi_cli.workspace.screen import bottom_banner
         banner = lines[composer.start - 1].strip()
         on_banner = probe and row == composer.start - 1
         on_input = defer and row in composer
         if (
             (on_banner or on_input)
-            and re.fullmatch(r"(?:New activity · )?↓ Back to bottom · esc", banner)
+            and bottom_banner(banner)
             and fmt("#{pane_current_command}:#{cursor_flag}:#{pane_in_mode}:#{@preview}") == "codex:1:0:"
         ):
             tm("send-keys", "-t", MAIN, "C-End")
@@ -502,6 +525,8 @@ def help_rows(tabs=None):
             continue
         disabled = (
             action in blocked
+            or action == "selection.anchor" and (tabs is None or not getattr(tabs.current, "visual", None))
+            or action == "view.review" and (host != "codex" or agents != "1")
             or (action.startswith("history.") or action in (
                 "align.previous", "align.next", "align.section_next", "align.section_prev"
             )) and ("history" not in capabilities or left != "1" or agents != "1")
@@ -518,7 +543,7 @@ def help_rows(tabs=None):
             or left == "1"
             and action
             in ("copy.path", "view.text", "tab.close", "page.next", "page.previous", "jump.back", "jump.forward",
-                "mark.set", "mark.jump", "file.reload", "view.zoom_in", "view.zoom_out", "view.trim")
+                "mark.set", "mark.jump", "file.reload", "view.zoom_in", "view.zoom_out", "view.trim", "view.quality")
             or action.startswith("browser.") and action != "browser.toggle"
             and not (tabs and tabs.browser.active)
         )

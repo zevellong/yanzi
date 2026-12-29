@@ -1,6 +1,7 @@
 """Local rendering on demand. No listener or browser is started."""
 
 import os
+import signal
 import subprocess
 import sys
 import unicodedata
@@ -40,6 +41,57 @@ def blocks(path, width, height):
     ).encode()
 
 
+def qt_environment():
+    # Python -I does not isolate the ELF loader or Qt's plugin search paths.
+    # Never change the Agent's environment or the encoder's library paths.
+    env = os.environ.copy()
+    for name in (
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "QT_PLUGIN_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+        "QML2_IMPORT_PATH",
+        "QML_IMPORT_PATH",
+        "QTWEBENGINEPROCESS_PATH",
+        "QTWEBENGINE_RESOURCES_PATH",
+        "QTWEBENGINE_LOCALES_PATH",
+        "QTWEBENGINE_DISABLE_SANDBOX",
+    ):
+        env.pop(name, None)
+    env.update(
+        QT_QPA_PLATFORM="offscreen",
+        QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --disable-background-networking",
+    )
+    return env
+
+
+def html_page(path, folder, index, aspect=1.5):
+    from yanzi_cli.preview.feedback import PreviewError
+
+    env = qt_environment()
+    env.update(YANZI_CACHE=str(folder), YANZI_REMOTE="1")
+    proc = subprocess.run(
+        [sys.executable, "-I", BASE / "layout.py", path, str(index), str(aspect)],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=16,
+    )
+    if proc.returncode == 4:
+        raise PreviewError("timeout")
+    if proc.returncode in (3, -signal.SIGABRT, -signal.SIGSEGV):
+        raise PreviewError("qt")
+    if proc.returncode == -signal.SIGXCPU:
+        raise PreviewError("timeout")
+    if proc.returncode == -signal.SIGXFSZ:
+        raise PreviewError("output")
+    lines = os.fsdecode(proc.stdout).splitlines()
+    if proc.returncode or len(lines) < 2 or not lines[0].isdigit():
+        raise PreviewError("layout")
+    return int(lines[0]), Path(lines[1]), lines[2:] == ["static"]
+
+
 def picture(path, folder, page=1):
     ext = path.suffix.lower()
     if ext == ".pdf":
@@ -64,25 +116,9 @@ def picture(path, folder, page=1):
         )
         image = target.with_suffix(".png")
     elif ext in {".html", ".htm", ".xhtml"}:
-        env = {
-            **os.environ,
-            "QT_QPA_PLATFORM": "offscreen",
-            "YANZI_CACHE": str(folder),
-            "YANZI_REMOTE": "1",
-            "QTWEBENGINE_CHROMIUM_FLAGS": "--disable-gpu --disable-background-networking",
-        }
-        env.pop("QTWEBENGINE_DISABLE_SANDBOX", None)
-        output = subprocess.run(
-            [sys.executable, "-I", str(BASE / "layout.py"), str(path), str(page - 1)],
-            env=env,
-            text=True,
-            capture_output=True,
-            timeout=20,
-            check=True,
-        ).stdout.splitlines()
-        if page > int(output[0]):
+        count, image, _ = html_page(path, folder, page - 1)
+        if page > count:
             raise ValueError("Page out of range")
-        image = Path(output[1])
     elif ext in {
         ".png",
         ".jpg",
@@ -132,9 +168,8 @@ def summary(p):
         with p.open("rb") as f:
             raw = f.read(12 * 1024 * 1024)
         from yanzi_cli.preview.side_content import read_html
-        body = read_html(
-            raw.decode("utf8", "replace"), p.as_uri()
-        )[0]
+
+        body = read_html(raw.decode("utf8", "replace"), p.as_uri())[0]
         return body[:5000] + "\n[HTML text excerpt]"
     if p.suffix.lower() in {
         ".png",

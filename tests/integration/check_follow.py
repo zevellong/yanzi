@@ -114,7 +114,11 @@ def exercise(case):
                     t.wait(
                         lambda _: (
                             "已完成" in fmt("#{YANZI_TURN}")
-                            and not fmt("#{@FOLLOW}")
+                            and (
+                                not fmt("#{@FOLLOW}")
+                                if case in ("older", "visual", "search")
+                                else fmt("#{@FOLLOW}").endswith(":completed")
+                            )
                         )
                     )
                 else:

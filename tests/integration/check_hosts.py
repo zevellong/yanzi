@@ -50,6 +50,15 @@ input()
             ).exists()
             os.write(t.fd, b"\x1b[17~")
             t.wait(lambda s: t.tm("display", "-p", "#{pane_in_mode}").strip() == "1", 3)
+            if args == ["new"]:
+                t.tm("set-buffer", "--", "stale")
+                t.tm("send-keys", "-X", "history-top")
+                os.write(t.fd, b"V")
+                t.wait(lambda _: t.tm("display", "-p", "#{selection_present}").strip() == "1")
+                os.write(t.fd, b"e")
+                t.wait(lambda _: "> Claude test" in t.tm("show-buffer"))
+                assert t.tm("display", "-p", "#{pane_in_mode}#{selection_present}").strip() == "10"
+                assert "请解释" in t.tm("show-buffer")
             os.write(t.fd, b"f")
             t.wait(lambda _: b"yanzi f" in t.buf, 3)
             t.buf = b""

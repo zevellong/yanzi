@@ -37,6 +37,7 @@ class BrowserTest(unittest.TestCase):
         self.terminal = self.size.start()
         self.addCleanup(self.size.stop)
         self.channel = Mock()
+        self.channel.keys = {"preview": {"e": "view.ask"}}
         self.channel.prefs = {"natural": True, "hidden": False, "mouse_pages": True}
         self.channel.fullscreen.return_value = False
         self.original = SimpleNamespace(page=27)
@@ -62,6 +63,33 @@ class BrowserTest(unittest.TestCase):
         self.assertTrue(self.b.dirty)
         self.assertTrue(self.b.lines)
         self.assertNotEqual(self.b.lines, ["Preview unavailable"])
+
+    def test_large_file_notice_and_recovery(self):
+        self.channel.keys = {"preview": {"o": "file.open", "c": "copy.path"}}
+        os.environ["DISPLAY"] = ":fixture"
+        for name in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "SIDE_REMOTE", "YANZI_CLIENT_WEB"):
+            os.environ.pop(name, None)
+        path = self.root / "A.html"
+        with path.open("wb") as stream:
+            stream.truncate(9 << 20)
+        (self.root / "B.txt").write_text("Another file")
+        self.b.open(self.root)
+        self.draw()
+        self.loaded()
+        assert self.b.issue == "size"
+        display = self.draw()
+        assert "9.0 MiB" in display and "o Open" in display and "Enter Try full preview" in display
+        os.environ["SSH_CLIENT"] = "fixture"
+        assert "c Copy path" in self.draw()
+        self.b.handle(b"j")
+        self.loaded()
+        assert not self.b.issue and "Another file" in self.draw()
+
+    def test_question_hint_follows_binding(self):
+        self.channel.keys = {"preview": {"E": "view.ask"}}
+        self.b.open(self.root)
+        self.draw()
+        self.assertIn("E Ask", self.channel.hints.call_args.args[0])
 
     def test_enter_parent_memory_and_cancel(self):
         b = self.b

@@ -9,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -139,7 +140,17 @@ def show(path=None, action="side", line=None, *, passive_main=None):
 
         def deliver():
             try:
-                client.sendto(message, address)
+                if path is not None and passive_main is None:
+                    # Keep the tmux key queue on this action until Side has
+                    # selected its pane. Do not resend an already delivered open.
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as request:
+                        request.bind("")  # Linux autobind, no filesystem record
+                        request.settimeout(.65)
+                        request.sendto(message, address)
+                        with suppress(TimeoutError):
+                            request.recv(16)
+                else:
+                    client.sendto(message, address)
                 return True
             except (FileNotFoundError, ConnectionRefusedError):
                 return False
@@ -210,7 +221,9 @@ class Side:
         from yanzi_cli.workspace import control
 
         self.control = control
+        from yanzi_cli.preview.quality import Quality
         self.prefs = self.settings.load()
+        self.quality = Quality(self.prefs.get("preview"))
         self.keys = self.settings.load_keys()
         self.hint_api = None
         self.suspended = False
@@ -538,6 +551,14 @@ class Side:
 
     def receive(self, tabs):
         msg, peer = self.inbox.recvfrom(160 * 1024)
+        try:
+            self.process(tabs, msg, peer)
+        finally:
+            if isinstance(peer, bytes) and msg.startswith((b"open ", b"open-line ")):
+                with suppress(OSError):
+                    self.inbox.sendto(b"done", socket.MSG_DONTWAIT, peer)
+
+    def process(self, tabs, msg, peer):
         if msg == b"prepare":
             return
         if msg.startswith(b"mcp "):
@@ -548,6 +569,7 @@ class Side:
             b"thread",
             b"resume",
             b"browser",
+            b"review",
             b"side",
             b"subagents",
         ) or msg.startswith((b"open", b"tab.", b"batch ")):
@@ -591,6 +613,7 @@ class Side:
             self.prefix = ""
         if msg == b"preferences":
             self.prefs = self.settings.load()
+            self.quality.configure(self.prefs.get("preview", {}))
             self.keys = self.settings.load_keys()
             os.environ["YANZI_LANG"] = self.settings.language(self.prefs)
             for pane, _ in self.clients.values():
@@ -700,6 +723,13 @@ class Side:
                 if not tabs.available:
                     self.hide(empty=True)
                 return
+        elif msg == b"review":
+            from yanzi_cli.workspace import review
+            if not review.show(tabs, self.thread):
+                tm("display", tr("当前会话无可用的结构化记录"))
+                if not tabs.available:
+                    self.hide(empty=True)
+                return
         elif msg == b"subagents":
             if self.monitor is None:
                 from yanzi_cli.workspace.subagents import Monitor
@@ -742,6 +772,12 @@ class Side:
                 tabs.current.monitor.due = 0
             tabs.current.dirty = True
         self.activate()
+        if msg.startswith((b"open ", b"open-line ")) and not self.control.fmt("#{@preview}"):
+            self.control.toast("INSERT · Click Side to focus" if os.getenv("YANZI_LANG") == "en"
+                               else "INSERT · 点击 Side 聚焦后操作")
+
+    def frame_obsolete(self):
+        return bool(select.select([0, self.inbox, self.wake], [], [], 0)[0])
 
     def wait(self, tabs):
         timeout = None
@@ -761,9 +797,16 @@ class Side:
                 # Only stat the visible file after a quiet second, never on drag events.
                 watch_text = True
                 timeout = 1.0
-            if view.dirty:
-                self.layer.clear()
+            raster = not tabs.browser.active and not view.text and not view.browsing
+            if raster:
+                timeout = view.motion.wait(view, web.client_web())
+            if view.dirty and (not raster or (view.motion.pending is None and not self.frame_obsolete())):
+                if tabs.browser.active:
+                    self.layer.clear()
                 view.draw()
+                if raster and view.motion.upgrade is not None:
+                    # Rendering time counts towards the user's idle interval.
+                    timeout = max(0, view.motion.upgrade - time.monotonic())
         watched = {fd: sid for sid, (_, fd) in self.clients.items()}
         ready = select.select([0, self.inbox, self.wake, *watched], [], [], timeout)[0]
         if watch_text and not ready:

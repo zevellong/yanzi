@@ -39,6 +39,14 @@ if args[:1] == ["--web"]:
 if args in (["settings"], ["keys"]):
     prefs.edit(direct=args == ["keys"])
     sys.exit(0)
+# The parent always executes this original entry, never the disposable copy.
+if len(args) == 2 and args[0] == "--reload-fd" and os.isatty(0) and not os.getenv("TMUX"):
+    from yanzi_cli.workspace import restart
+    try:
+        result = restart.restore(int(args[1]), opts)
+        sys.exit(restart.finish(result, lab / "yanzi"))
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError, SyntaxError):
+        sys.exit(tr("重载失败，运行 yanzi 查看可接回的工作区", "Reload failed. Run yanzi to see available workspaces."))
 if args and args[0] not in ("--codex", "--claude", "--agy"):
     from yanzi_cli.workspace.cli import validate
     if error := validate(args, lang):
@@ -49,16 +57,17 @@ from yanzi_cli.workspace import sessions
 
 host = "codex"
 cwd = caption = ""
+picker = {}
 interactive = os.isatty(0) and os.isatty(1)
 if args in ([], ["agents"]) and interactive:
     if os.environ.get("TMUX"):
         sys.exit(tr("请在 tmux 外的新终端标签页运行 yanzi，或按 Ctrl+B 再按 d 脱离默认 tmux 会话。",
                     "Run yanzi in a new terminal tab outside tmux, or detach with Ctrl+B then d (default tmux keys)."))
-    from yanzi_cli.workspace import hub
-    chosen = sessions.choose(opts, prefs, workspaces=hub.discover())
+    from yanzi_cli.workspace import hub, restart
+    chosen = sessions.choose(opts, prefs, workspaces=hub.discover(), context=picker)
     if isinstance(chosen, hub.Workspace):
         try:
-            sys.exit(hub.attach(chosen.root))
+            sys.exit(restart.finish(hub.attach(chosen.root), lab / "yanzi"))
         except (OSError, ValueError, subprocess.SubprocessError):
             sys.exit(tr("工作区已连接或不可用", "Workspace already attached or unavailable"))
     if not chosen:
@@ -96,11 +105,11 @@ if cwd:
         sys.exit(f"yanzi: {exc}")
 if not shutil.which("tmux"):
     sys.exit(tr("找不到 tmux，请运行 yanzi doctor", "tmux not found · run yanzi doctor"))
-from yanzi_cli.workspace import hub, launch
+from yanzi_cli.workspace import hub, launch, restart
 
 try:
     spec = launch.build(host, args, opts, os.getcwd(), caption)
-    code = hub.start(spec, opts, directory=cwd)
+    code = restart.finish(hub.start(spec, opts, directory=cwd, picker=picker), lab / "yanzi")
 except (OSError, ValueError, subprocess.SubprocessError) as exc:
     if isinstance(exc, subprocess.SubprocessError):
         sys.exit(tr("yanzi · 无法启动工作区，请运行 yanzi doctor", "yanzi · Could not start workspace. Run yanzi doctor."))

@@ -37,6 +37,9 @@ CLIENT_KEYS = (
     "KONSOLE_VERSION",
     "KONSOLE_DBUS_SESSION",
 )
+# Reserve tmux pane IDs without competing for a session still owned by
+# the original foreground CLI. The new server is detached during staging.
+STANDBY = ("/bin/sleep", "60")
 WAITING = {"waitingOnApproval", "waitingOnUserInput"}
 
 
@@ -288,9 +291,11 @@ def promote(root):
     return False
 
 
-def register(root, spec, wid, main):
+def register(root, spec, wid, main, picker=None):
     folder = scope.directory(root, main)
     folder.mkdir(mode=0o700)
+    if picker:
+        settings.atomic(folder / "picker.json", json.dumps(picker))
     # Keep the untrusted title out of tmux format strings. Only use a
     # caption for the exact resumed session, never for another thread.
     if indexes.ID.fullmatch(spec.sid):
@@ -308,6 +313,7 @@ def register(root, spec, wid, main):
     for key, value in (
         ("main_pane", main),
         ("host", spec.host),
+        ("standalone", int("--no-daemon" in spec.command)),
         ("agents", int(spec.local)),
         ("sidebar", int(spec.sidebar)),
         ("resume", spec.sid if indexes.ID.fullmatch(spec.sid) else ""),
@@ -407,38 +413,134 @@ def resume_existing(root, host, sid):
         return True
 
 
-def create(root, spec, cwd):
-    from yanzi_cli.workspace import projects, sessions
+def spawn(root, spec, cwd, picker=None, *, staged=False):
+    """Create a hidden candidate. It cannot change focus or persistence."""
+    from yanzi_cli.workspace import projects
+
+    projects.track(root, cwd)
+    command = STANDBY if staged and spec.sid else spec.command
+    wid, main = tm(
+        root,
+        "new-window",
+        "-dP",
+        "-F",
+        "#{window_id} #{pane_id}",
+        "-c",
+        cwd.replace("#", "##"),
+        "-e",
+        "YANZI_HOST=" + spec.host,
+        "--",
+        *command,
+    ).split()
+    try:
+        register(root, spec, wid, main, picker)
+    except Exception:
+        with suppress(*ISSUES):
+            tm(root, "kill-window", "-t", wid)
+        shutil.rmtree(scope.directory(root, main), ignore_errors=True)
+        raise
+    return wid, main
+
+
+def require_ready(root, panes, timeout=6):
+    """Require a live primary pane with a rendered screen before retiring anything."""
+    if not panes:
+        return
+    start = time.monotonic()
+    ready = set()
+    while time.monotonic() - start < timeout:
+        alive = {w.main: w for w in windows(root, any(panes.values())) if not w.dead}
+        if not alive.keys() >= panes.keys():
+            raise ValueError("Agent exited during startup")
+        for main, sid in panes.items():
+            if sid and not (alive[main].live_thread and alive[main].sid == sid):
+                ready.discard(main)
+            elif main not in ready:
+                text = tm(root, "capturep", "-p", "-t", main)
+                if (
+                    sid
+                    and "retry" in text
+                    and "fork" in text
+                    and "Close it there" in text
+                ):
+                    raise ValueError("Session locked in another client")
+                if text.strip():
+                    ready.add(main)
+        if len(ready) == len(panes) and time.monotonic() - start >= 0.35:
+            return
+        time.sleep(0.06)
+    raise ValueError("Agent did not render a screen")
+
+
+def remove_window(root, target):
+    # Include any parked native Side window belonging to this primary pane.
+    parked = tm(root, "list-windows", "-F", "#{window_id} #{@owner}").splitlines()
+    for row in parked:
+        if row.split()[1:] == [target.main]:
+            with suppress(*ISSUES):
+                tm(root, "kill-window", "-t", row.split()[0])
+    tm(root, "kill-window", "-t", target.wid)
+    shutil.rmtree(scope.directory(root, target.main), ignore_errors=True)
+
+
+def create(root, spec, cwd, *, picker=None, replace=None):
+    from yanzi_cli.workspace import sessions
 
     with lock(root, "operations"):
-        projects.track(root, cwd)
-        wid, main = tm(
-            root,
-            "new-window",
-            "-dP",
-            "-F",
-            "#{window_id} #{pane_id}",
-            "-c",
-            cwd.replace("#", "##"),
-            "-e",
-            "YANZI_HOST=" + spec.host,
-            "--",
-            *spec.command,
-        ).split()
+        previous = None
+        if replace:
+            rows = windows(root, True)
+            previous = next(
+                (
+                    w
+                    for w in rows
+                    if w.active and not w.dead and (w.main, w.sid) == replace
+                ),
+                None,
+            )
+            if not previous:
+                raise ValueError("Active window changed")
+            if spec.sid:
+                existing = next(
+                    (
+                        w
+                        for w in rows
+                        if w.host == spec.host and w.sid == spec.sid and not w.dead
+                    ),
+                    None,
+                )
+                if existing:
+                    if not existing.active:
+                        activate(root, existing, reading=True, rows=rows)
+                    return False
+        wid, main = spawn(root, spec, cwd, picker)
         try:
-            register(root, spec, wid, main)
-            time.sleep(0.09)
+            if previous:
+                require_ready(root, {main: spec.sid if spec.local else ""})
+            else:
+                time.sleep(0.09)
             rows = windows(root, True)
             target = next((w for w in rows if w.main == main and not w.dead), None)
             if not target:
                 raise ValueError("Agent exited during startup")
-            first = promote(root)
-            activate(root, target)
+            if previous and not any(
+                w.active
+                and w.main == previous.main
+                and w.sid == previous.sid
+                and not w.dead
+                for w in rows
+            ):
+                raise ValueError("Active session changed")
+            first = not previous and promote(root)
+            activate(root, target, rows=rows)
         except Exception:
             with suppress(*ISSUES):
                 tm(root, "kill-window", "-t", wid)
             shutil.rmtree(scope.directory(root, main), ignore_errors=True)
             raise
+        if previous:
+            remove_window(root, previous)
+            rows = windows(root, True)
         badges(root, rows)
         if first:
             tr = sessions.translator(os.getenv("YANZI_LANG"))
@@ -452,6 +554,7 @@ def create(root, spec, cwd):
             )
         with suppress(OSError):
             settings.atomic(sessions.state_file(), spec.host + "\n")
+        return True
 
 
 def destroy(root):
@@ -502,13 +605,7 @@ def close(root, main, expected=None, *, dead=False):
                 (w for wid in recent for w in others if w.wid == wid), others[0]
             )
             activate(root, prev, connected=bool(tm(root, "list-clients")))
-        parked = tm(root, "list-windows", "-F", "#{window_id} #{@owner}").splitlines()
-        for row in parked:
-            if row.split()[1:] == [main]:
-                with suppress(*ISSUES):
-                    tm(root, "kill-window", "-t", row.split()[0])
-        tm(root, "kill-window", "-t", target.wid)
-        shutil.rmtree(scope.directory(root, main), ignore_errors=True)
+        remove_window(root, target)
         badges(root, windows(root, True))
 
 
@@ -537,16 +634,30 @@ def reconnect(root):
     badges(root, rows)
 
 
-def attach(root, first=False):
+def attach(root, first=False, *, rollback=None, incomplete=False):
+    # Import the poller and its dependencies before the client starts. No
+    # later update of a source checkout should change this parent's code.
+    from yanzi_cli.workspace import restart
+    from yanzi_cli.workspace.turn_status import wait_for_client
+
     with lock(root, "client", wait=False):
         if inspect(root):
             raise ValueError("Already attached")
+        (root / "reload.json").unlink(missing_ok=True)
+        (root / "reload-supported").touch(mode=0o600)
         if not first:
             with lock(root, "operations"):
                 reconnect(root)
+                if rollback and not rollback["persistent"]:
+                    tm(root, "set", "-gu", "@persistent")
+                    (root / "persistent").unlink(missing_ok=True)
         child = None
 
+        stopped = False
+
         def stop(*_):
+            nonlocal stopped
+            stopped = True
             if child and child.poll() is None:
                 child.terminate()
 
@@ -556,9 +667,36 @@ def attach(root, first=False):
             child = subprocess.Popen(
                 ["tmux", "-S", root / "mux", "attach", "-E", "-t", "codex"]
             )
-            from yanzi_cli.workspace.turn_status import wait_for_client
+            if rollback or incomplete:
+                from yanzi_cli.workspace.i18n import translator
 
-            return wait_for_client(child, root, Path((root / "codex-home").read_text()))
+                tr = translator(settings.language(settings.load()))
+                for _ in range(40):
+                    if child.poll() is not None:
+                        break
+                    if tm(root, "list-clients"):
+                        tm(
+                            root,
+                            "display",
+                            "-d",
+                            "3500",
+                            tr(
+                                "部分窗口未确认恢复，请按 F6 → A 检查",
+                                "Some windows may not have resumed. Check F6 → A.",
+                            )
+                            if incomplete
+                            else tr(
+                                "重载失败，已返回原工作区",
+                                "Reload failed. Original workspace kept.",
+                            ),
+                        )
+                        break
+                    time.sleep(0.025)
+            code = wait_for_client(child, root, Path((root / "codex-home").read_text()))
+            if not stopped and code == 0 and (root / "reload.json").exists():
+                with lock(root, "operations"):
+                    return restart.pending(root)
+            return code
         finally:
             if root.exists():
                 with suppress(FileNotFoundError), lock(root, "operations"):
@@ -566,15 +704,19 @@ def attach(root, first=False):
                         destroy(root)
 
 
-def start(spec, opts, *, directory=""):
-    from yanzi_cli.workspace import projects, sessions
+def start(spec, opts, *, directory="", picker=None, restore=None):
+    from yanzi_cli.workspace import projects, restart, sessions
 
     base = runtime()
     base.mkdir(mode=0o700, exist_ok=True)
     if base.name == "yanzi" and not private(base):
         raise ValueError("Unsafe runtime directory")
     root = Path(tempfile.mkdtemp(dir=base, prefix="yanzi-"))
+    starting = True
     try:
+        lab = restart.pin(root, LAB)
+        if restore:
+            restart.preflight(lab)
         projects.track(root, directory)
         sock = str(root / "mux")
         if len(os.fsencode(sock)) > 85:
@@ -585,14 +727,16 @@ def start(spec, opts, *, directory=""):
             root / "codex-home",
             str(Path(os.getenv("CODEX_HOME") or Path.home() / ".codex").resolve()),
         )
-        source = (LAB / "tmux.conf").read_text().partition("# BEGIN click")[0]
+        source = (lab / "tmux.conf").read_text().partition("# BEGIN click")[0]
         source += 'set -as terminal-features ",*:hyperlinks"\n'
         if os.getenv("YANZI_BROWSER") == "1":
             source += 'set -as terminal-features ",xterm*:sixel,RGB"\n'
-        source += settings.bindings(opts, spec.host, spec.local, spec.sidebar, keys)
-        source += (LAB / "sidebar.conf").read_text()
+        source += settings.bindings(
+            opts, spec.host, spec.local, spec.sidebar, keys, lab=lab
+        )
+        source += (lab / "sidebar.conf").read_text()
         if spec.picker:
-            source += settings.localize((LAB / "picker.conf").read_text(), opts)
+            source += settings.localize((lab / "picker.conf").read_text(), opts)
         source += "set -g set-titles off\nset -g status-interval 2\n"
         source += "set -g status " + ("on" if opts["hints"] else "off") + "\n"
         source += "set -g @workspace " + root.name + "\n"
@@ -601,7 +745,7 @@ def start(spec, opts, *, directory=""):
         cfg.write_text(source)
         env = dict(
             os.environ,
-            YANZI=str(LAB),
+            YANZI=str(lab),
             YANZI_PYTHON=sys.executable,
             YANZI_SOCKET=sock,
             YANZI_HOST=spec.host,
@@ -624,17 +768,21 @@ def start(spec, opts, *, directory=""):
             "-y",
             str(lines),
             "--",
-            *spec.command,
+            *(STANDBY if restore and spec.sid else spec.command),
             env=env,
         ).split()
         settings.atomic(root / "identity", f"{root.name}:{Path(sock).stat().st_ino}")
-        register(root, spec, wid, main)
+        register(root, spec, wid, main, picker)
         settings.atomic(root / "recent", wid)
+        host, incomplete = (
+            restart.complete(root, *restore) if restore else (spec.host, False)
+        )
         with suppress(OSError):
-            settings.atomic(sessions.state_file(), spec.host + "\n")
-        return attach(root, first=True)
+            settings.atomic(sessions.state_file(), host + "\n")
+        starting = False
+        return attach(root, first=True, incomplete=incomplete)
     except BaseException:
-        if not (root / "persistent").exists():
+        if starting or not (root / "persistent").exists():
             destroy(root)
         raise
 

@@ -21,12 +21,14 @@ AGENT_CHOICES = ("last", "codex", "claude", "agy")
 LANGUAGES = ("zh", "en", "auto")
 CONFIG = LEGACY.with_suffix(".toml")
 KEYS = LEGACY.with_name("keymap.toml")
+from yanzi_cli.preview import quality
 from yanzi_cli.workspace import keymap as km
 from yanzi_cli.workspace import themes
 from yanzi_cli.workspace.i18n import language as language
 from yanzi_cli.workspace.i18n import localize as localize
 
 DEFAULTS = {
+    "preview": quality.DEFAULTS.copy(),
     "theme": themes.DEFAULT,
     "background": True,
     "default_agent": "last",
@@ -46,6 +48,7 @@ DEFAULTS = {
 
 
 def validate(p):
+    p["preview"] = quality.preferences(p.get("preview", {}))
     if any(type(p[k]) is not bool for k, v in DEFAULTS.items() if type(v) is bool):
         raise ValueError("Expected boolean preference")
     if not isinstance(p["theme"], str) or p["theme"] not in themes.THEMES:
@@ -77,7 +80,7 @@ def effective():
 
 def load():
     if snapshot := effective():
-        return {**DEFAULTS, **snapshot["prefs"]}
+        return {**copy.deepcopy(DEFAULTS), **snapshot["prefs"]}
     for path in (CONFIG, LEGACY):
         try:
             raw = (tomllib.loads if path == CONFIG else json.loads)(path.read_text())
@@ -152,8 +155,9 @@ def config_text(p, keys):
     km.validate(keys)
     dump = lambda x: json.dumps(x, ensure_ascii=False)
     prefs = "".join(
-        f"{k} = {dump(v)}\n" for k, v in p.items() if k in DEFAULTS and v is not None
+        f"{k} = {dump(v)}\n" for k, v in p.items() if k in DEFAULTS and k != "preview" and v is not None
     )
+    prefs += "\n[preview]\n" + "".join(f"{k} = {dump(v)}\n" for k,v in p["preview"].items())
     maps = ""
     for scope, entries in keys.items():
         default = {} if scope == "global" else km.DEFAULTS[scope]
@@ -191,9 +195,9 @@ def speed_args(p):
     return ["-c", f"tui.mouse_scroll_speed={float(p['codex_speed'])}"]
 
 
-def bindings(p, host, agents, sidebar, keys, old=()):
+def bindings(p, host, agents, sidebar, keys, old=(), *, lab=LAB):
     from yanzi_cli.workspace.bindings import generate
-    return generate(dict(p, lang=language(p)), keys, host, agents, sidebar, old)
+    return generate(dict(p, lang=language(p)), keys, host, agents, sidebar, old, lab=lab)
 
 
 def save(p, keys):

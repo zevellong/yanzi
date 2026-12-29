@@ -28,7 +28,6 @@ from rich.markdown import Markdown
 from rich.style import Style
 from rich.text import Text
 
-BASE = Path(__file__).resolve().parent
 NATIVE = len(sys.argv) == 3 and sys.argv[1] == "--konsole"
 IN_TMUX = sys.argv[1:2] == ["--pane"]
 REMOTE = any(
@@ -50,7 +49,7 @@ def run_pane(channel, cache, ui, browser, translate, opener, client_link):
 
 
 DESKTOP = NATIVE or bool(HOST and HOST.desktop)
-from yanzi_cli.preview import formats
+from yanzi_cli.preview import feedback, formats, quality, render
 from yanzi_cli.preview import graphics as graphics_lib
 
 graphics = HOST.graphics if HOST else graphics_lib.Graphics()
@@ -262,9 +261,15 @@ class Viewer:
         self.notice = ""
         self.dirty = True
         self.cache = {}
+        self.region = self.anchor = self.surface = None
+        self.marking = False
         self.viewport = graphics_lib.Viewport()
+        self.quality = getattr(CHANNEL, "quality", None) or quality.Quality()
+        self.motion = quality.Motion()
+        self.stats = ""
         self.image_mode = ""
         self.width = self.height = 1  # input can arrive before the first frame
+        self.interactive_html = False
         self.paged = self.ext in (".pdf", ".html", ".htm", ".xhtml")
         self.text = not self.paged and self.ext not in (
             ".png",
@@ -303,7 +308,7 @@ class Viewer:
             with self.src.open("rb") as f:
                 html = f.read(12 * 1024 * 1024).decode("utf8", "replace")
             self.body, self.links = content.read_html(html, self.src.as_uri())
-            return self.body or tr("没有可提取的静态正文，按 o 在浏览器打开")
+            return self.body or tr("没有可提取的静态正文")
         with self.src.open("rb") as f:
             raw = f.read(160001)
         if b"\0" in raw[:4096]:
@@ -381,7 +386,7 @@ class Viewer:
                         self.line_labels[first] = number
                         self.row_numbers[first:end] = [number] * (end - first)
         self.line_width = self.width
-        if self.focus_line is not None and self.pending_line is None:
+        if self.focus_rows and self.focus_line is not None and self.pending_line is None:
             span, _, _ = self._resolve_line(self.focus_line)
             self.focus_rows = range(*span)
         self.top = min(self.top, max(0, len(self.rows) - self.height))
@@ -412,6 +417,7 @@ class Viewer:
             return
         start = CHANNEL.reading.position(self) if CHANNEL else None
         span, clamped, beyond = self._resolve_line(requested)
+        self.match = None
         self.focus_line = clamped
         self.focus_rows = range(*span)
         self.top = max(0, min(span[0] - self.height // 3, len(self.rows) - self.height))
@@ -461,14 +467,23 @@ class Viewer:
             self._raster_page = None
             (self.tmp / "page.ppm").unlink(missing_ok=True)
 
+    def profile(self):
+        return self.quality.profile(REMOTE, self.motion.upgrade is not None)
+
     def picture(self):
         if self.ext == ".pdf":
             if not hasattr(self, "pdf_pages"):
                 info = run("pdfinfo", self.src, LC_ALL="C")
-                self.pdf_pages = int(re.search(rb"(?m)^Pages:\s*(\d+)", info)[1])
+                count = re.search(rb"(?m)^Pages:\s*(\d+)", info)
+                if not count or int(count[1]) < 1:
+                    raise ValueError("Missing PDF page count")
+                self.pdf_pages = int(count[1])
                 self.total = self.pdf_pages
             self.page = min(self.page, self.total - 1)
-            resolution = 1650 if self.viewport.zoom == 1 else 3300
+            profile = self.profile()
+            resolution = min(profile.pdf, 1650) if self.viewport.zoom == 1 else profile.pdf
+            if profile.label == "HD" and self.viewport.level:
+                resolution = 3300  # retain the extra sampling for magnified text
             # Poppler's default PPM contains the same RGB pixels as PNG.
             # Keep only the current page, even across zoom and pan operations.
             dst = self.tmp / "page.ppm"
@@ -481,23 +496,11 @@ class Viewer:
                 self._raster_page = key
             return dst
         if self.paged:
-            layout = run(
-                sys.executable,
-                "-I",
-                BASE / "layout.py",
-                self.src,
-                str(self.page),
-                str(self.aspect()),
-                timeout=16,
-                YANZI_CACHE=str(self.tmp),
-                YANZI_REMOTE="1",
-                QT_QPA_PLATFORM="offscreen",
-                QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --disable-background-networking",
+            self.total, image, self.interactive_html = render.html_page(
+                self.src, self.tmp, self.page, self.aspect()
             )
-            lines = layout.decode().splitlines()
-            self.total = int(lines[0])
             self.page = min(self.page, self.total - 1)
-            return Path(lines[1])
+            return image
         return self.src
 
     def aspect(self):
@@ -505,6 +508,10 @@ class Viewer:
         return max(1, self.width - 3) * w / (max(1, self.height - 1) * h)
 
     def render_image(self):
+        start = time.perf_counter()
+        profile = self.profile()
+        self.stats = ""
+        self.metrics = None
         if IN_TMUX and SIDE_UI and graphics.mode != "symbols":
             # Query on redraw, not just at pane creation: zoom, font changes and
             # SSH resizes can change the client grid while tabs stay alive.
@@ -534,15 +541,15 @@ class Viewer:
             graphics.sixel,
             graphics.cell,
             placement,
+            profile,
+            self.region,
             self.viewport.key,
         )
         if not self.viewport.level:
             self.viewport.release()
         if key in self.cache:
-            self.image_mode, self.total, payload = self.cache[key]
-            if self.image_mode == "Kitty":
-                layer.marker.touch(mode=0o600)
-                layer.visible = True
+            self.image_mode, self.total, payload, self.surface = self.cache[key]
+            self.record_frame(payload, start, None)
             return payload
         path = self.picture()
         width, height = self.width - 3, self.height - 1
@@ -550,20 +557,32 @@ class Viewer:
         if placement:
             row, col, cw, ch = placement
             size = min(2400, width*cw), min(2160, height*ch)
+        if not placement and not graphics.sixel:
+            # Match a character grid, retaining extra samples for Chafa.
+            size = min(size[0], width * 4), min(size[1], height * 8)
         dest = self.tmp / "viewport.png"
         output = io.BytesIO() if placement else dest
         path = self.viewport.prepare(
-            path, output, size, self.ext == ".pdf", graphics.sixel and not placement
+            path, output, size, self.ext == ".pdf", graphics.sixel and not placement,
+            profile=profile, region=self.region,
         )
+        prepared = self.viewport.encode_started or time.perf_counter()
         self.image_mode = ""
+        self.surface = None
         if placement and path is output:
             from yanzi_cli.preview.kitty import frame as kitty_frame
             try:
-                data = kitty_frame(output.getvalue(), layer.image_id, row, col)
+                cells = None
+                if self.viewport.display_size:
+                    x, y = self.viewport.display_size
+                    cells = max(1, round(x / cw)), max(1, round(y / ch))
+                data = kitty_frame(output.getvalue(), layer.image_id, row, col, cells)
                 if layer.geometry(self.width, self.height+4) == placement:
-                    layer.marker.touch(mode=0o600)
-                    layer.visible = True
                     self.image_mode = "Kitty"
+                    if not cells:
+                        pixels = self.viewport.output_size
+                        cells = pixels[0]/cw, pixels[1]/ch
+                    self.surface = (*cells, self.viewport.bounds)
             except (OSError,ValueError):
                 pass
             if not self.image_mode:
@@ -573,9 +592,12 @@ class Viewer:
         if not self.image_mode and graphics.sixel:
             try:
                 data = graphics_lib.sixel_frame(
-                    run, path, width, height, graphics.cell
+                    run, path, width, height, graphics.cell, profile.work
                 )
                 self.image_mode = "Sixel"
+                if self.viewport.bounds:
+                    w, h = self.viewport.output_size
+                    self.surface = (w / graphics.cell[0], h / graphics.cell[1], self.viewport.bounds)
             except (OSError, subprocess.SubprocessError, ValueError):
                 self.notice = "Sixel 编码失败，已切换字符显示"
         if self.image_mode:
@@ -595,8 +617,9 @@ class Viewer:
                     "--dither=none",
                     "-f",
                     "symbols",
+                    f"--work={profile.work}",
                     "-c",
-                    "full",
+                    profile.colors,
                     path,
                     YANZI_REMOTE="0",
                 )
@@ -605,14 +628,33 @@ class Viewer:
                 data = blocks(
                     path, width, height
                 )
+            lines = data.splitlines()[:height]
+            if lines and self.viewport.bounds:
+                cols = cell_len(plain(lines[0].decode(errors="replace")))
+                self.surface = (max(1, cols), len(lines), self.viewport.bounds)
             payload = b"".join(
                 at(4 + n, 2).encode() + line
-                for n, line in enumerate(data.splitlines()[:height])
+                for n, line in enumerate(lines)
             )
+        self.record_frame(payload, start, prepared)
         if len(self.cache) >= 5:
             self.cache.pop(next(iter(self.cache)))
-        self.cache[key] = (self.image_mode, self.total, payload)
+        self.cache[key] = (self.image_mode, self.total, payload, self.surface)
         return payload
+
+    def record_frame(self, payload, start, prepared):
+        if not self.quality.prefs["diagnostics"]:
+            return
+        now = time.perf_counter()
+        total = round((now - start) * 1000, 2)
+        encode = round((now - prepared) * 1000, 2) if prepared else 0
+        self.metrics = dict(
+            mode=self.image_mode or "symbols", quality=self.profile().label,
+            cache=prepared is None, render_ms=total, encode_ms=encode,
+            payload_bytes=len(payload),
+        )
+        cost = "cache" if prepared is None else f"{total:.0f}ms enc {encode:.0f}ms"
+        self.stats = f"{cost} {len(payload)/1024:.1f}KiB"
 
     def bar(self, row, text, style):
         emit(
@@ -646,6 +688,9 @@ class Viewer:
             if self.viewport.level:
                 pos += f" {self.viewport.zoom:g}×"
             pos += " · " + (self.image_mode or tr("字符"))
+            pos += " · " + ("Auto/" if self.quality.mode == "auto" else "") + self.profile().label
+            if self.quality.prefs["diagnostics"]:
+                pos = self.stats + " · " + pos
             tips = ("↑↓ 翻页  v 正文   " if self.paged else "") + (
                 "f 放大" if HOST or NATIVE or IN_TMUX else "q 退出"
             )
@@ -707,10 +752,25 @@ class Viewer:
         global frame
         self.dirty = False
         frame = bytearray()
+        self.metrics = None
         try:
             self.compose()
         finally:
             ready, frame = frame, None
+        if CHANNEL:
+            if not self.text and not self.browsing:
+                # Never interrupt an in-flight escape sequence. Drop only a
+                # complete, unsent frame if input arrived during preparation.
+                discarded = CHANNEL.frame_obsolete()
+                if self.metrics:
+                    quality.log_frame(self.metrics, 0 if discarded else len(ready))
+                if discarded:
+                    self.dirty = True
+                    return
+            CHANNEL.layer.clear()
+            if not self.text and not self.browsing and self.image_mode == "Kitty":
+                CHANNEL.layer.marker.touch(mode=0o600)
+                CHANNEL.layer.visible = True
         emit(ready)
 
     def compose(self):
@@ -772,19 +832,28 @@ class Viewer:
                 AttributeError,
                 zipfile.BadZipFile,
                 RuntimeError,
-            ):
-                self.notice = "预览失败，请检查图形渲染依赖"
+            ) as exc:
+                self.image_mode = ""
+                self.surface = None
+                fallback = False
                 if self.paged and not self.text:
                     self.text = True
                     try:
                         self.show_document()
-                        self.notice = (
-                            "已切换正文"
-                            if REMOTE or not DESKTOP
-                            else "已切换正文 · o 打开原件"
-                        )
+                        fallback = True
                     except (OSError, subprocess.SubprocessError, ValueError):
-                        pass
+                        self.text = False
+                self.notice = self.preview_hint(feedback.reason(exc), text=fallback)
+                if not fallback:
+                    self.bar(4, self.notice, RESET)
+            else:
+                if self.interactive_html and not self.text:
+                    # Leave page controls and the current page visible in the footer.
+                    room = self.width - 5 - cell_len(self.src.name)
+                    if room >= 18:
+                        title = self.src.name + " · " + self.preview_hint("static", width=room)
+                    else:
+                        title = self.preview_hint("static") + " · " + self.src.name
         if (SIDE_UI and self.text and self.visual and getattr(self.visual, "dragged", False)
                 and getattr(CHANNEL, "text_press", None)):
             # Keep tmux from resetting the mouse protocol mid-gesture.
@@ -835,13 +904,19 @@ class Viewer:
             self.subject.name if isinstance(self.subject, Path) else self.src.name
         )
 
+    def preview_hint(self, code, *, text=False, width=None):
+        return feedback.message(
+            code, self.width - 2 if width is None else width,
+            desktop=self.can_open(), keys=getattr(CHANNEL, "keys", None), text=text,
+        )
+
     def can_open(self):
         local_ui = (
             SIDE_UI
             and not os.getenv("SSH_CLIENT")
             and (os.getenv("WAYLAND_DISPLAY") or os.getenv("DISPLAY"))
         )
-        return not REMOTE and bool(DESKTOP or local_ui)
+        return not REMOTE and os.getenv("YANZI_CLIENT_WEB") != "1" and bool(DESKTOP or local_ui)
 
     def open(self, ask=False):
         if self.note:
@@ -1020,6 +1095,7 @@ class Viewer:
             (n for n in choices if (n - index) * step >= (0 if reset else 1)),
             choices[0],
         )
+        self.focus_rows = ()
         self.match = idx
         self.notice = (
             f"{hits.index(idx) + 1}/{len(hits)}  {self.search}    n 下一个  N 上一个"
@@ -1120,6 +1196,8 @@ class Viewer:
     def page_step(self, step):
         if self.paged and not self.text:
             page = max(0, min(self.page + step, self.total - 1))
+            if page != self.page:
+                self.motion.change(self.quality.prefs)
             self.dirty |= page != self.page
             self.page = page
 
@@ -1166,12 +1244,10 @@ class Viewer:
             self.top = max(0, min(self.top + n, len(self.rows) - self.height))
             self.dirty = self.dirty or old != self.top
         else:
-            old = self.page
             step = (
                 n if key in (b"g", b"G", b"\x1b[H", b"\x1b[F") else (1 if n > 0 else -1)
             )
-            self.page = max(0, min(old + step, self.total - 1))
-            self.dirty = self.dirty or old != self.page
+            self.page_step(step)
 
     def handle(self, key):
         self.notice = ""
@@ -1265,6 +1341,9 @@ class Tabs:
             # Keep the most recent rendered frame, not five large images for every tab.
             prev = self.current
             prev.release_raster()
+            prev.motion.reset()
+            prev.anchor = None
+            prev.marking = False
             prev.hints = prev.recent_selection = None
             if SIDE_UI and prev.query is not None:
                 prev.query = None

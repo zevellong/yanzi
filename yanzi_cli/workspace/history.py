@@ -325,57 +325,97 @@ def reading_key(keys, key, copyable):
     }.get(action, km.CANONICAL.get(action, ""))
 
 
-def empty_composer(title, *, preview):
-    """Require a single empty Codex composer or a dim placeholder, never a draft."""
-    fmt = control.fmt
-    expected = "codex|1|0|1|" + ("0|1|" if preview else "1||") + title
-    if fmt("#{pane_current_command}|#{pane_active}|#{pane_in_mode}|#{bracket_paste_flag}|"
-           "#{cursor_flag}|#{@preview}|#{pane_title}") != expected:
-        return False
+def composer_state(title, *, preview):
+    """A dim transcript can hide a real draft. Always verify again in Insert."""
+    state = control.fmt(
+        "#{window_active}|#{pane_current_command}|#{pane_active}|#{pane_in_mode}|"
+        "#{bracket_paste_flag}|#{E:@native_side}|#{cursor_flag}|#{@preview}|#{pane_title}"
+    )
+    prefix = "1|codex|1|0|1|0|"
+    visible = state == prefix + ("1|1|" if preview else "1||") + title
+    if not visible:
+        # Only a verified pager can be closed safely. A visible empty
+        # composer is valid even when Side was opened without the pager.
+        if not (preview and state == prefix + "0|1|" + title
+                and control.fmt("#{E:@transcript}") == "1"):
+            return "unavailable"
     from yanzi_cli.workspace import hints
     raw = control.tm("capturep", "-peN", "-t", MAIN)
     lines = [line.rstrip() for line, _ in hints.parse(raw)]
     box = hints.composer(lines, raw)
-    if len(box) != 3 or not lines[box.start + 1].startswith("›"):
-        return False
-    if not preview and fmt("#{cursor_x}:#{cursor_y}") != f"2:{box.start+1}":
-        return False
-    if lines[box.start + 1] == "›":
-        return True
-    styled = raw.splitlines()[box.start + 1].partition("›")[2]
-    # RGB clients restate foreground and background after enabling dim.
-    return bool(re.match(
-        r"^(?:\x1b\[[0-9;]*m| )*?\x1b\[(?:0;)?2m"
-        r"(?:\x1b\[(?:38|48);[25];[0-9;]+m)* *[^\s\x1b]", styled
-    ))
+    if len(box) < 3 or not lines[box.start + 1].startswith("›"):
+        return "unavailable"
+    if visible:
+        x, y = control.fmt("#{cursor_x}:#{cursor_y}").split(":")
+        if y != str(box.start + 1):
+            return "unavailable"
+        if x != "2":
+            return "draft"
+    body = raw.split("\n")[box.start + 1:box.stop - 1]
+    body[0] = body[0].partition("›")[2]
+    return "empty" if placeholder_only(body) else "draft"
+
+
+def placeholder_only(rows):
+    """Wrapped placeholders can inherit dim from the preceding terminal row."""
+    dim = False
+    for line in rows:
+        for token in re.split(r"(\x1b\[[0-9;]*m)", line):
+            if not token.startswith("\x1b["):
+                if token.strip() and not dim:
+                    return False
+                continue
+            codes = iter(token[2:-1].split(";"))
+            for code in codes:
+                if code in ("", "0", "22"):
+                    dim = False
+                elif code == "2":
+                    dim = True
+                elif code in ("38", "48", "58"):
+                    # RGB's 2 is a color mode, never a dim instruction.
+                    mode = next(codes, None)
+                    if mode not in ("2", "5"):
+                        return False
+                    for _ in range(3 if mode == "2" else 1):
+                        next(codes, None)
+    return True
 
 
 def edit_prompt(text, title):
     """Paste plain text through tmux's private buffer. Never issue Enter."""
-    if not text.strip() or not title or not empty_composer(title, preview=True):
-        return False
+    if not text.strip() or not title:
+        return "unavailable"
+    state = composer_state(title, preview=True)
+    if state != "empty":
+        return state
     control.focus("mode.insert")
     control.await_flag("#{cursor_flag}")
     tm = control.tm
-    if not empty_composer(title, preview=False):
-        control.preview_mode(restore=False)
-        return False
+    state = composer_state(title, preview=False)
+    if state != "empty":
+        if state == "draft":
+            control.preview_mode(restore=False)
+        return state
     name = "yanzi-prompt-" + str(os.getpid())
     try:
         subprocess.run(
             ["tmux", "-S", os.environ["YANZI_SOCKET"], "load-buffer", "-b", name, "-"],
             input=clean(text).encode(), check=True, timeout=3,
         )
-        if empty_composer(title, preview=False):
+        state = composer_state(title, preview=False)
+        if state == "empty":
             ok = tm("if-shell", "-t", MAIN, "-F",
-                    "#{&&:#{bracket_paste_flag},#{&&:#{cursor_flag},#{==:#{pane_current_command},codex}}}",
+                    "#{==:#{window_active}#{pane_active}#{pane_in_mode}#{bracket_paste_flag}"
+                    "#{cursor_flag}#{E:@native_side}#{@preview}#{pane_current_command},110110codex}",
                     f"paste-buffer -t {MAIN} -r -p -b {name} ; display -p pasted")
             if ok == "pasted":
-                return True
+                return "filled"
     finally:
         tm("delete-buffer", "-b", name)
-    control.preview_mode(restore=False)
-    return False
+    if state == "draft":
+        control.preview_mode(restore=False)
+        return "draft"
+    return "unavailable"
 
 
 def browse(turns, error="", outline=False, title_id=None):
@@ -648,7 +688,7 @@ def browse(turns, error="", outline=False, title_id=None):
                     if to_input:
                         control.focus("mode.insert")
                         return
-                elif edit_prompt(draft.text, title_id):
+                elif edit_prompt(draft.text, title_id) == "filled":
                     return
                 else:
                     notice = ("Codex input unavailable · Ctrl+Y Copy draft" if en
@@ -710,7 +750,7 @@ def browse(turns, error="", outline=False, title_id=None):
             pointer.press = None
             if not key:
                 key = aliases.get(raw.decode(errors="ignore"), "")
-            if key == "e" and key not in keys["preview"]:
+            if key == "e" and keys["preview"].get(key) in (None, "view.ask"):
                 key = "edit"
             else:
                 key = reading_key(

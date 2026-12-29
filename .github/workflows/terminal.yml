@@ -1,0 +1,30 @@
+name: Weekly terminal compatibility
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+permissions:
+  contents: read
+jobs:
+  terminal:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    timeout-minutes: 15
+    env:
+      USER: root
+      LANG: C.UTF-8
+    steps:
+      - name: Install current Arch terminal tools
+        run: |
+          pacman -Syu --noconfirm --needed git tmux openai-codex chafa poppler python python-cairo python-pillow python-rich python-markdown-it-py python-pytest
+          tmux -V
+          codex --version
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Isolated PTY checks with offline fixtures
+        run: |
+          python -I -m pytest -m integration -q tests/integration/test_terminal.py \
+            -k 'check_follow or check_turn_status or check_workspaces or check_reload or check_mcp or check_question or check_quality or check_review'
+      - name: Report offline 4K and PDF frame costs
+        run: python -IB tests/integration/benchmark.py --frames --rounds 3

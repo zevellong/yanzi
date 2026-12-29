@@ -21,6 +21,7 @@ from rich.cells import cell_len, set_cell_size
 
 SELF = Path(__file__).resolve()
 SCRIPTS = SELF.parents[1] / "preview"
+from yanzi_cli.preview import feedback
 from yanzi_cli.preview.targets import FileTarget
 from yanzi_cli.workspace import web as WEB
 
@@ -75,6 +76,11 @@ def picture(view, width, height):
     # Use the same static, offline HTML layout and Poppler page renderer as a
     # formal tab. Thumbnails use cells, never a raster covering adjacent columns.
     path = view.picture()
+    if not view.paged:
+        from yanzi_cli.preview.graphics import open_image
+        # Chafa also handles formats Pillow does not recognize (e.g. SVG).
+        with suppress(OSError):
+            open_image(path).close()
     try:
         data = subprocess.run(
             [
@@ -94,7 +100,7 @@ def picture(view, width, height):
 def render(src, cache, width, height, page, dot, natural):
     """Run outside the event loop, with no controlling terminal or tmux calls."""
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_CPU, (12, 12))
+    resource.setrlimit(resource.RLIMIT_CPU, (12, 13))
     resource.setrlimit(resource.RLIMIT_FSIZE, (48 << 20, 48 << 20))
     # Chromium reserves a large virtual address space for its sandbox. Limit
     # the other decoders (and Rich) without disabling that sandbox.
@@ -108,15 +114,18 @@ def render(src, cache, width, height, page, dot, natural):
     from yanzi_cli.preview.side_view import Viewer
     viewer = Viewer
     v = viewer(src, cache)
+    issue = ""
     v.width, v.height, v.page = width + 3, height, page
     if not v.text:
         if v.meta.st_size > (8 if v.paged and v.ext != ".pdf" else 128) << 20:
-            raise ValueError("too large")
+            raise feedback.PreviewError("size")
         try:
-            return {"rows": picture(v, width, height), "total": v.total}
-        except (ImportError, OSError, subprocess.SubprocessError, ValueError):
+            rows = picture(v, width, height)
+            return {"rows": rows, "total": v.total, "issue": "static" if v.interactive_html else ""}
+        except (ImportError, OSError, subprocess.SubprocessError, ValueError) as exc:
             if not v.paged:
                 raise
+            issue = feedback.reason(exc)
             v.text = True
     # Limit the logical document before wrapping. Do not synthesize a link
     # from the cut-off end of a line.
@@ -131,7 +140,7 @@ def render(src, cache, width, height, page, dot, natural):
         [(x, y, sources.setdefault(line, len(sources)), start) for x, y, line, start in row]
         for row in v.line_hits
     ]
-    return {"rows": v.rows, "hits": hits, "sources": list(sources), "links": v.links}
+    return {"rows": v.rows, "hits": hits, "sources": list(sources), "links": v.links, "issue": issue}
 
 
 class Browser:
@@ -154,6 +163,7 @@ class Browser:
         self.parent_width = self.preview_width = 0
         self.preview_x = self.list_x = 1
         self.preview = self.worker = self.cache = self.due = None
+        self.issue = ""
         self.lines = []
         self.dir_top = 0
         self.click = self.press = None
@@ -292,6 +302,7 @@ class Browser:
 
     def _schedule(self, delay):
         self._stop()
+        self.issue = ""
         self.lines = []
         self.due = time.monotonic() + delay if self.rows else None
         self.dirty = True
@@ -300,7 +311,9 @@ class Browser:
         src = self.subject
         self.meta = src.stat()
         if not stat.S_ISDIR(self.meta.st_mode) and not stat.S_ISREG(self.meta.st_mode):
-            raise ValueError("unsupported entry")
+            # FIFOs and devices are never read or offered to an external opener.
+            self.lines = [label("无法预览", "Preview unavailable")]
+            return
         if not self.cache:
             self.cache = Path(tempfile.mkdtemp(dir=self.tabs.temp))
         else:
@@ -321,11 +334,15 @@ class Browser:
 
     def _result(self):
         meta = self.subject.stat()
-        if (self.worker.returncode or not os.path.samestat(meta, self.meta)
-                or meta.st_ctime_ns != self.meta.st_ctime_ns):
-            raise ValueError("preview failed or source changed")
+        if self.worker.returncode:
+            raise subprocess.CalledProcessError(self.worker.returncode, "preview")
+        if not os.path.samestat(meta, self.meta) or meta.st_ctime_ns != self.meta.st_ctime_ns:
+            raise feedback.PreviewError("changed")
         with (self.cache / "frame").open("rb") as f:
             data = json.loads(f.read(4 << 20))
+        if "error" in data:
+            raise feedback.PreviewError(data["error"])
+        self.issue = data.get("issue", "")
         rows = data["rows"]
         v = self.preview
         if v:
@@ -366,12 +383,26 @@ class Browser:
                 self._result()
                 self.worker = None
                 self.dirty = True
-        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as exc:
             self._stop()
             self.preview = None
-            self.lines = [label("无法预览", "Preview unavailable")]
+            self.issue = feedback.reason(exc)
+            self.lines = [self.preview_hint(self.preview_width)]
             self.dirty = True
         return None
+
+    def preview_hint(self, width):
+        desktop = not WEB.client_web() and bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+        message = feedback.message(
+            self.issue, width, desktop=desktop, keys=self.tabs.channel.keys,
+            size=self.meta.st_size if self.issue == "size" else 0,
+            text=bool(self.preview and self.preview.text),
+        )
+        if self.issue == "size":
+            more = label(" · Enter 尝试完整预览", " · Enter Try full preview")
+            if cell_len(message + more) <= width:
+                return message + more
+        return message
 
     def page_step(self, delta):
         if self.fast:
@@ -632,23 +663,29 @@ class Browser:
                         f"\033[{row + 1};{col + 1}H\033]8;;{url}\033\\"
                         f"\033[4m{title}{RESET}\033]8;;\033\\"
                     )
-        footer = self.notice or str(self.subject)
+        footer = self.notice or (self.preview_hint(width - 1) if self.issue else str(self.subject))
         if self.query is not None:
             footer = "/ " + self.query + "▏"
         put(height, 1, footer, width - 1, folder_color)
         sys.stdout.buffer.write("".join(frame).encode())
         sys.stdout.buffer.flush()
         self.tabs.header(width)
+        from yanzi_cli.workspace.visual import binding
+        key = binding(self.tabs.channel.keys, "view.ask")
+        ask = key + label(" 提问  ", " Ask  ") if key else ""
         self.tabs.channel.hints(
             label("Enter 查找  Esc 取消", "Enter Find  Esc Cancel")
             if self.query is not None else
-            label("Enter 打开  h/l 层级  / 查找  . 隐藏  r 刷新  t 返回",
-                  "Enter Open  h/l Navigate  / Find  . Hidden  r Refresh  t Back"),
+            label(f"Enter 打开  {ask}h/l 层级  / 查找  . 隐藏  r 刷新  t 返回",
+                  f"Enter Open  {ask}h/l Navigate  / Find  . Hidden  r Refresh  t Back"),
             paged=self.fast and self.query is None,
         )
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--render"]:
     src, cache = map(Path, sys.argv[2:4])
-    result = render(src, cache, *map(int, sys.argv[4:]))
+    try:
+        result = render(src, cache, *map(int, sys.argv[4:]))
+    except (ImportError, OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+        result = {"error": feedback.reason(exc)}
     (cache / "frame").write_text(json.dumps(result, ensure_ascii=False), encoding="utf8")

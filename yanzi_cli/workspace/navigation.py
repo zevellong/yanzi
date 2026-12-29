@@ -375,6 +375,7 @@ def remember_selection():
     # Only keep a signature and coordinates, never the selected content.
     signature = hints.fingerprint(fmt("#{pane_title}"), "\n".join(lines[a:b+1]))
     tm("set", "-w", "-t", MAIN, "@LAST_SELECTION", json.dumps([signature, a, b, x, y-1]))
+    return max((lines[r][lo:hi].strip() for r, lo, hi in spans), key=len)[:64]
 
 
 def restore_selection(title):

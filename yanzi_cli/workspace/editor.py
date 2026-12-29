@@ -59,6 +59,12 @@ OPTIONS = (
         "Normal counts instead of 1–6 tabs",
     ),
     Row(2, "leader.key", "Leader 前缀", "Leader prefix", "leader"),
+    Row(5, "preview.quality", "渲染画质", "Render quality"),
+    Row(5, "preview.local_quality", "自动 · 本地画质", "Auto · local quality"),
+    Row(5, "preview.ssh_quality", "自动 · SSH 画质", "Auto · SSH quality"),
+    Row(5, "preview.progressive", "连续操作时降低画质", "Fast frames during navigation"),
+    Row(5, "preview.idle_upgrade_ms", "停止后恢复画质", "Upgrade after idle"),
+    Row(5, "preview.diagnostics", "渲染耗时与输出量", "Frame timing and size"),
     Row(5, "side_width", "Side 宽度", "Side width"),
     Row(6, "natural", "文件名自然排序", "Natural sort"),
     Row(6, "hidden", "显示隐藏文件", "Show hidden files"),
@@ -171,6 +177,13 @@ class Editor:
                 prefix = self.keys["leader"]["key"] or tr("关闭", "Off")
                 return "  ".join(f"{prefix} → {k}" for k in names)
             return "  ".join(names) or "—"
+        if name.startswith("preview."):
+            v = self.p["preview"][name.split(".")[1]]
+            if isinstance(v, bool):
+                return tr("开", "On") if v else tr("关", "Off")
+            if isinstance(v, int):
+                return f"{v} ms"
+            return v.upper() if v == "hd" else v.title()
         if name == "mode.scheme":
             return (
                 tr("单键切换", "Toggle") if self.toggle else tr("双键定位", "Separate")
@@ -246,6 +259,12 @@ class Editor:
             note = tr(
                 "仅本机，SSH 由客户端打开", "Local only; SSH links open on the client"
             )
+        elif row.name == "preview.diagnostics":
+            note = tr("显示帧耗时与大小，记录在窗口私有目录", "Show times and bytes, log in private window storage")
+        elif row.name == "preview.ssh_quality":
+            note = tr("弱网选 Fast，停下后仍保持 Fast", "Use Fast to stay on Fast even when idle")
+        elif row.name.startswith("preview."):
+            note = tr("保存后应用到当前工作区及新窗口", "Applies to this workspace and future windows on save")
         elif row.name == "diagnostics":
             note = tr(
                 "终端可能无法区分 Shift+Space 和 Space",
@@ -547,7 +566,18 @@ class Editor:
 
     def edit(self, name, data):
         tr = self.tr
-        if name == "default_agent":
+        if name.startswith("preview."):
+            from yanzi_cli.preview.quality import MODES
+            p, key = self.p["preview"], name.split(".")[1]
+            value = p[key]
+            if isinstance(value, bool):
+                p[key] = not value
+                return
+            choices = MODES if key == "quality" else MODES[1:]
+            if key == "idle_upgrade_ms":
+                choices = sorted({200, 350, 500, 750, 1000, 1500, value})
+            p[key] = choices[(choices.index(value) + (-1 if data in LEFT else 1)) % len(choices)]
+        elif name == "default_agent":
             choices = ("last", "codex", "claude", "agy")
             delta = -1 if data in LEFT else 1
             self.p[name] = choices[(choices.index(self.p[name]) + delta) % len(choices)]

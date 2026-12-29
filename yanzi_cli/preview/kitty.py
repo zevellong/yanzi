@@ -36,15 +36,16 @@ def passthrough(data):
     return b"\033Ptmux;" + data.replace(b"\033", b"\033\033") + b"\033\\"
 
 
-def frame(png, image_id, row, col):
+def frame(png, image_id, row, col, cells=None):
     """Only PNG bytes produced by our renderer reach the terminal."""
     if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > 8 * 1024 * 1024:
         raise ValueError("Invalid or oversized Kitty image")
     data = base64.b64encode(png)
     result = bytearray()
+    extent = f"c={cells[0]},r={cells[1]}," if cells else ""
     for offset in range(0, len(data), 4096):
         more = int(offset + 4096 < len(data))
-        params = f"a=T,f=100,i={image_id},C=1,z=-1," if not offset else ""
+        params = f"a=T,f=100,i={image_id},C=1,z=-1,{extent}" if not offset else ""
         chunk = (
             f"\033_G{params}q=2,m={more};".encode()
             + data[offset : offset + 4096]

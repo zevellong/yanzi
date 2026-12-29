@@ -154,13 +154,23 @@ def exercise():
             t.wait(lambda _: fmt("#{E:@selecting}") == "0", 2)
             send(drag(7, msg, 3, msg))
             assert t.tm("show-buffer").strip() == "Link"
+            # e must request the live selection even when the clipboard head
+            # already contains some other text.
+            t.tm("set-buffer", "--", "STALE")
+            send(b"e")
+            t.wait(lambda _: "> Link" in t.tm("show-buffer"))
+            assert "STALE" not in t.tm("show-buffer") and "my draft!" in t.read()
+            assert fmt("#{E:@selecting}") == "0"
             time.sleep(0.45)
             send(click(3, msg))
             t.wait(lambda _: fmt("#{E:@selecting}") == "0", 2)
             send(b"v")
             send(click(7, report))
             assert fmt("#{window_panes}:#{E:@selecting}") == "1:1"
-            send(b"\x1b")
+            send(b"e")
+            t.wait(lambda _: "已有草稿" in t.tm("show-messages") and "请解释" in t.tm("show-buffer"))
+            assert fmt("#{E:@selecting}") == "0"
+            assert "my draft!" in t.read()
             send(click(3, msg))
             send(b"v")
             send(click(7, msg))
@@ -190,6 +200,10 @@ def exercise():
             t.wait(lambda _: "abc中文" in right())
             left = int(t.tm("display", "-p", "-t", "%1", "#{pane_left}"))
             a, b, c = (row(key, right) for key in ("abc", "second", "link"))
+            send(click(left + 3, b) * 2)
+            copied("second")
+            send(click(left + 3, b) * 3)
+            copied("second row")
             t.tm("set-buffer", "--", "untouched")
             send(click(left + 3, b) * 3)
             send(drag(left + 3, b, left + 3, b))
@@ -205,7 +219,7 @@ def exercise():
             assert "Visual" not in right() and t.tm("show-buffer").strip() == "中文"
             payload = base64.b64encode("中文".encode())
             assert re.search(rb"\x1b\]52;c?;" + re.escape(payload) + rb"\x07", t.buf)
-            assert "Shift+" in right()
+            assert all(tip in right() for tip in ("Shift+", "e 提问", "y 复制", "Esc 清除"))
             print("PASS Side drag emits OSC 52 for the selected Chinese text")
             send(click(left + 3, b))
             assert "Visual" not in right() and t.tm("show-buffer").strip() == "中文"
@@ -214,10 +228,14 @@ def exercise():
             send(drag(left + 2, c, left + 5, c))
             copied("link")
             assert "plot.png" not in right().splitlines()[0]
+            # Set the anchor explicitly. A previous copy now remembers its endpoint.
+            send(click(left + 2, a))
             send(b"v" + click(left + 4, a))
             copied("abc", b"\x03")
+            send(click(left + 2, a))
             send(b"v" + drag(left + 3, a, left + 8, a))
             copied("abc中文")
+            send(click(left + 2, a))
             send(b"V" + click(left + 6, b))
             copied("abc中文xyz\n\nsecond row")
             send(b"v" + click(left + 3, b) * 2)

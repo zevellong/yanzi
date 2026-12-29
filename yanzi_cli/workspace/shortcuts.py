@@ -62,7 +62,7 @@ SIDE = (
         "文件与预览",
         "Files & preview",
         7,
-        "view.text view.zoom_in view.zoom_out view.trim copy.path file.open file.choose "
+        "view.text view.zoom_in view.zoom_out view.trim copy.path file.open file.choose view.quality "
         "file.reload selection.start selection.line copy.line browser.enter browser.hidden "
         "browser.refresh mark.set mark.jump",
     ),
@@ -116,8 +116,12 @@ def unavailable_in_side(tabs):
         blocked.update(
             ("selection.start", "selection.line", "copy.line", "copy.to_end")
         )
+    if not browser and not v.monitor and not v.text and not v.paged and getattr(v, "surface", None):
+        blocked.discard("selection.start")
+    if v.monitor or getattr(v, "web", False):
+        blocked.add("view.ask")
     if browser or v.monitor or v.text:
-        blocked.update(("view.zoom_in", "view.zoom_out", "view.trim"))
+        blocked.update(("view.zoom_in", "view.zoom_out", "view.trim", "view.quality"))
     elif v.ext != ".pdf":
         blocked.add("view.trim")
     if browser or not (v.paged or v.ext in (".csv", ".tsv")):

@@ -2,6 +2,7 @@
 
 import curses
 import os
+import select
 import shutil
 import sqlite3
 import sys
@@ -370,6 +371,12 @@ def read_key(screen):
     try:
         key = screen.get_wch()
     except curses.error:
+        # get_wch reports both idle timeouts and a closed PTY as ERR.
+        # A detached picker with SIGHUP ignored must not redraw forever.
+        poller = select.poll()
+        poller.register(0, 0)
+        if poller.poll(0):  # Only POLLERR, POLLHUP or POLLNVAL with mask zero.
+            return "\x04"
         return None
     if key == "\x1b":
         screen.nodelay(True)
@@ -391,7 +398,7 @@ def read_key(screen):
     return key
 
 
-def picker(screen, start, en, theme, resume=None, workspaces=(), new=False):
+def picker(screen, start, en, theme, resume=None, workspaces=(), new=False, context=None):
     tr = translator("en" if en else "zh")
 
     curses.set_escdelay(65)
@@ -451,6 +458,12 @@ def picker(screen, start, en, theme, resume=None, workspaces=(), new=False):
     tab, positions, query = resume or (tabs.index(start), [0] * len(tabs), "")
     filtering, notice = False, ""
     saved_position = None
+    # Reopen by project path and stable session ID. Rows may have moved since
+    # the last visit, especially when the selected agent just finished a turn.
+    restore = context if context and not resume else {}
+    if restore:
+        tab = 0 if restore.get("project") else tabs.index(start)
+        query = restore.get("query", "")
     while True:
         host = tabs[tab]
         for agent in [host] if host else HOSTS:
@@ -462,6 +475,17 @@ def picker(screen, start, en, theme, resume=None, workspaces=(), new=False):
                     notice = tr(
                         "读取会话失败 · r 重试", "Cannot read sessions · r retry"
                     )
+        if restore.get("project"):
+            try:
+                groups = projects.aggregate(cache, projects.load())
+            except (OSError, ValueError):
+                groups = projects.aggregate(cache, [])
+            group = next((p for p in groups if p.path == restore["project"]), None)
+            if not group:
+                tab, query = tabs.index(start), ""
+                restore = {}
+                continue
+            saved_position = groups.index(group), ""
         overview = not host and not group
         needle = query.casefold()
         if overview:
@@ -488,6 +512,11 @@ def picker(screen, start, en, theme, resume=None, workspaces=(), new=False):
                 for a, r in pairs
                 if not needle or needle in f"{r.title} {r.cwd} {r.sid} {a}".casefold()
             ]
+        if restore:
+            positions[tab] = next(
+                (i for i, (a, r) in enumerate(rows) if a == start and r.sid == restore.get("sid")), 0
+            )
+            restore = {}
         pos = positions[tab] = min(positions[tab], max(0, len(rows) - 1))
         page, top, hits = render(
             screen,
@@ -622,9 +651,16 @@ def picker(screen, start, en, theme, resume=None, workspaces=(), new=False):
                 (i for i, p in enumerate(groups) if p.path == bookmark.path), 0
             )
         elif key in ("n", *locations.ENTER):
+            if context is not None:
+                context.clear()
+                context.update(project=group.path if group else "", query=query)
             if key == "n":
                 if group or (overview and rows):
                     p = group or rows[pos]
+                    if context is not None:
+                        context["project"] = p.path
+                        if overview:
+                            context["query"] = ""
                     agent = p.agent(start)
                     if not available(agent):
                         notice = tr("未安装 ", "Missing ") + agent
@@ -662,10 +698,12 @@ def picker(screen, start, en, theme, resume=None, workspaces=(), new=False):
                     "原目录不可用，请选择其他项目", "Session directory unavailable"
                 )
                 continue
+            if context is not None:
+                context["sid"] = row.sid
             return agent, arguments(agent, row), row.cwd, row.title
 
 
-def choose(opts, prefs, workspaces=None, start=None, *, new=False):
+def choose(opts, prefs, workspaces=None, start=None, *, new=False, context=None):
     host, resume = start or preferred(opts), None
     try:
         while True:
@@ -677,6 +715,7 @@ def choose(opts, prefs, workspaces=None, start=None, *, new=False):
                 resume,
                 workspaces,
                 new,
+                context,
             )
             new = False
             if not isinstance(result, tuple) or result[0] is not SETTINGS:

@@ -647,6 +647,7 @@ half_page_down = ["ctrl-d", "d"]
                 "PASS click wrapped Chinese title / path",
                 flush=True,
             )
+            click_side("Hello")
             key("vllll")
             t.wait(lambda _: "Visual" in right() or "Esc 取消" in bar())
             key("y")

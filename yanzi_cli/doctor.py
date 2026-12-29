@@ -123,6 +123,8 @@ def index_status(host):
 
 
 def has_qt():
+    from .preview.render import qt_environment
+
     # Import only. Do not create a window or load a document.
     try:
         result = subprocess.run(
@@ -133,6 +135,7 @@ def has_qt():
                 "-c",
                 "from PySide6.QtPdf import QPdfDocument; from PySide6.QtWebEngineCore import QWebEnginePage",
             ],
+            env=qt_environment(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

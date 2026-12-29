@@ -37,6 +37,7 @@ _SPEC = {
     "history.section_prev": (3, "上一节", "Previous section", "{"),
     "history.section_next": (3, "下一节", "Next section", "}"),
     "history.sections": (3, "章节目录", "Headings", "#"),
+    "view.review": (5, "本轮审阅", "Review last turn", "B"),
     "history.open": (3, "问答历史", "Turn history", "a"),
     "align.center": (3, "当前行居中", "Center line", "zz"),
     "align.top": (3, "当前行置顶", "Line to top", "zt"),
@@ -68,6 +69,8 @@ _SPEC = {
     "side.hide": (5, "收起", "Hide Side", "q"),
     "view.zoom_in": (5, "局部放大", "Zoom in", "+"),
     "view.zoom_out": (5, "局部缩小", "Zoom out", "-"),
+    "view.ask": (7, "引用提问", "Ask about preview", "e"),
+    "view.quality": (5, "切换画质", "Cycle quality", "R"),
     "view.trim": (5, "PDF 裁边 / 原页", "Trim PDF margins", "M"),
     "view.text": (5, "版面 / 正文", "Layout / text", "p"),
     "browser.toggle": (6, "目录", "File browser", "t"),
@@ -78,6 +81,7 @@ _SPEC = {
     "copy.to_end": (7, "复制到行尾", "Copy to end of line", "y$"),
     "selection.start": (7, "选区", "Select", "v"),
     "selection.line": (7, "行选", "Select lines", "V"),
+    "selection.anchor": (7, "重设选区起点", "Reset anchor", ""),
     "selection.swap": (7, "交换端点", "Swap ends", ""),
     "copy.text": (7, "复制", "Copy", ""),
     "copy.line": (7, "复制行", "Copy lines", "Y yy"),
@@ -106,7 +110,7 @@ DEFAULTS = {
         ".": "browser.hidden",
         "r": "browser.refresh",
     },
-    "visual": {"y": "copy.text", "Ctrl+c": "copy.text", "o": "selection.swap"},
+    "visual": {"y": "copy.text", "Ctrl+c": "copy.text", "o": "selection.swap", "Space": "selection.anchor"},
     "leader": {"key": ""},
     "leader.bindings": {},
 }
@@ -124,6 +128,7 @@ COMMON = (
         "mode.toggle",
         "mode.preview",
         "selection.swap",
+        "selection.anchor",
         "browser.enter",
         "browser.hidden",
         "browser.refresh",
@@ -139,7 +144,7 @@ ALLOWED = {
     | set(DEFAULTS["browser"].values())
     | {"search.open", "search.next", "search.previous"},
     "visual": MOVES
-    | {"selection.swap", "selection.start", "selection.line", "copy.text", "copy.line"},
+    | {"view.ask", "selection.anchor", "selection.swap", "selection.start", "selection.line", "copy.text", "copy.line"},
     "leader.bindings": COMMON,
 }
 SPECIAL = {
